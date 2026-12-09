@@ -1,0 +1,6 @@
+garminconnect>=0.3.22
+curl_cffi>=0.7.0
+requests>=2.32.0
+google-auth>=2.35.0
+google-auth-oauthlib>=1.2.1
+python-dotenv>=1.0.1

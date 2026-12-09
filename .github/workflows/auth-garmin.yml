@@ -1,0 +1,62 @@
+name: Bootstrap Garmin Connect Session Token
+
+on:
+  workflow_dispatch:
+    inputs:
+      mfa_code:
+        description: "Optional 6-digit Garmin MFA code (leave blank if MFA is disabled)"
+        required: false
+        default: ""
+        type: string
+
+jobs:
+  login-garmin:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: "pip"
+
+      - name: Install dependencies
+        run: |
+          pip install -r requirements.txt
+          pip install pynacl
+
+      - name: Authenticate Garmin Connect and store GARMIN_TOKENS_B64
+        env:
+          GARMIN_EMAIL: ${{ secrets.GARMIN_EMAIL }}
+          GARMIN_PASSWORD: ${{ secrets.GARMIN_PASSWORD }}
+          GH_ADMIN_PAT: ${{ secrets.GH_ADMIN_PAT }}
+          GARMIN_MFA_CODE: ${{ github.event.inputs.mfa_code }}
+        run: |
+          python3 - << 'EOF'
+          import os, sys
+          from pathlib import Path
+          from garminconnect import Garmin
+
+          email = os.environ.get("GARMIN_EMAIL", "").strip()
+          password = os.environ.get("GARMIN_PASSWORD", "").strip()
+          mfa_code = os.environ.get("GARMIN_MFA_CODE", "").strip()
+          if not email or not password:
+              sys.exit("Missing GARMIN_EMAIL or GARMIN_PASSWORD repository secrets.")
+
+          token_dir = Path("/tmp/garmin_tokens")
+          token_dir.mkdir(parents=True, exist_ok=True)
+          client = Garmin(
+              email=email,
+              password=password,
+              prompt_mfa=(lambda: mfa_code) if mfa_code else None,
+          )
+          client.login(str(token_dir))
+          token_file = token_dir / "garmin_tokens.json"
+          if not token_file.exists():
+              sys.exit("Garmin login did not produce garmin_tokens.json.")
+          print("Garmin Connect login succeeded and token file generated.")
+          EOF
+          python scripts/save_github_secret.py GARMIN_TOKENS_B64 /tmp/garmin_tokens/garmin_tokens.json
+          rm -rf /tmp/garmin_tokens

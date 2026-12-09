@@ -1,0 +1,87 @@
+name: Bootstrap Google Health OAuth Token
+
+on:
+  workflow_dispatch:
+    inputs:
+      auth_code:
+        description: "Google OAuth 2.0 authorization code from the GitHub Pages redirect"
+        required: true
+        type: string
+      redirect_uri:
+        description: "Authorized redirect URI (defaults to your GitHub Pages URL)"
+        required: false
+        default: ""
+        type: string
+
+jobs:
+  exchange-token:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install dependencies
+        run: pip install requests pynacl
+
+      - name: Exchange authorization code and store GOOGLE_TOKEN_B64
+        env:
+          GOOGLE_CLIENT_ID: ${{ secrets.GOOGLE_CLIENT_ID }}
+          GOOGLE_CLIENT_SECRET: ${{ secrets.GOOGLE_CLIENT_SECRET }}
+          GH_ADMIN_PAT: ${{ secrets.GH_ADMIN_PAT }}
+          AUTH_CODE: ${{ github.event.inputs.auth_code }}
+          REDIRECT_URI: ${{ github.event.inputs.redirect_uri }}
+        run: |
+          python3 - << 'EOF'
+          import json, os, sys, requests
+          from pathlib import Path
+
+          client_id = os.environ.get("GOOGLE_CLIENT_ID", "").strip()
+          client_secret = os.environ.get("GOOGLE_CLIENT_SECRET", "").strip()
+          code = os.environ.get("AUTH_CODE", "").strip()
+          owner = os.environ["GITHUB_REPOSITORY_OWNER"].lower()
+          repo_name = os.environ["GITHUB_REPOSITORY"].split("/", 1)[1]
+          redirect_uri = os.environ.get("REDIRECT_URI", "").strip() or f"https://{owner}.github.io/{repo_name}/"
+
+          if not client_id or not client_secret:
+              sys.exit("Missing GOOGLE_CLIENT_ID or GOOGLE_CLIENT_SECRET repository secrets.")
+
+          resp = requests.post(
+              "https://oauth2.googleapis.com/token",
+              data={
+                  "code": code,
+                  "client_id": client_id,
+                  "client_secret": client_secret,
+                  "redirect_uri": redirect_uri,
+                  "grant_type": "authorization_code",
+              },
+              timeout=30,
+          )
+          if resp.status_code != 200:
+              sys.exit(f"Google token exchange failed (HTTP {resp.status_code}): {resp.text}")
+
+          tok = resp.json()
+          if not tok.get("refresh_token"):
+              sys.exit(
+                  "Google did not return a refresh_token. Re-run the OAuth link with prompt=consent "
+                  "and access_type=offline."
+              )
+
+          authorized_user = {
+              "token": tok["access_token"],
+              "refresh_token": tok["refresh_token"],
+              "token_uri": "https://oauth2.googleapis.com/token",
+              "client_id": client_id,
+              "client_secret": client_secret,
+              "scopes": tok.get("scope", "").split(),
+          }
+          out = Path("/tmp/google_token.json")
+          out.write_text(json.dumps(authorized_user, indent=2), encoding="utf-8")
+          print("Exchanged authorization code for a refreshable Google Health token.")
+          EOF
+          python scripts/save_github_secret.py GOOGLE_TOKEN_B64 /tmp/google_token.json
+          rm -f /tmp/google_token.json

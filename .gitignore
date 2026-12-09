@@ -1,0 +1,8 @@
+.env
+.venv/
+__pycache__/
+*.pyc
+client_secret.json
+tokens/
+exports/
+*.tmp

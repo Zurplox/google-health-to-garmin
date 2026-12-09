@@ -1,0 +1,290 @@
+"""CLI entry point for syncing Google Health API v4 data to Garmin Connect."""
+
+from __future__ import annotations
+
+import argparse
+import csv
+import json
+import logging
+import sys
+from dataclasses import dataclass
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+
+from bridge.config import load_config
+from bridge.garmin_client import GarminBridgeClient
+from bridge.google_health import GoogleHealthClient
+from bridge.state import SyncState
+
+logging.basicConfig(
+    level=logging.INFO,
+    format="%(asctime)s [%(levelname)s] %(name)s: %(message)s",
+)
+logger = logging.getLogger("bridge.sync")
+
+
+@dataclass
+class SyncSummary:
+    exercises_synced: int = 0
+    exercises_skipped: int = 0
+    weights_synced: int = 0
+    weights_skipped: int = 0
+    hydration_synced: int = 0
+    hydration_skipped: int = 0
+    errors: int = 0
+
+
+def write_public_status(
+    status_path: Path,
+    state: SyncState,
+    summary: SyncSummary,
+    enabled_types: set[str],
+    lookback_days: int | None,
+) -> None:
+    """Write privacy-safe aggregate telemetry for the GitHub Pages dashboard."""
+    history: list[dict] = []
+    if status_path.exists():
+        try:
+            existing = json.loads(status_path.read_text(encoding="utf-8"))
+            history = list(existing.get("recent_runs", []))[:19]
+        except Exception:
+            history = []
+
+    now_iso = datetime.now(timezone.utc).isoformat()
+    run_entry = {
+        "timestamp_utc": now_iso,
+        "status": "error" if summary.errors else "ok",
+        "types": sorted(enabled_types),
+        "lookback_days": lookback_days,
+        "synced": {
+            "exercises": summary.exercises_synced,
+            "body": summary.weights_synced,
+            "hydration": summary.hydration_synced,
+        },
+        "skipped": {
+            "exercises": summary.exercises_skipped,
+            "body": summary.weights_skipped,
+            "hydration": summary.hydration_skipped,
+        },
+        "errors": summary.errors,
+    }
+    history.insert(0, run_entry)
+
+    synced_buckets = state._data.get("synced", {})
+    payload = {
+        "last_sync_utc": state.last_sync_utc or now_iso,
+        "last_status": run_entry["status"],
+        "totals": {
+            "exercises": len(synced_buckets.get("exercises", {})),
+            "body": len(synced_buckets.get("weight", {})),
+            "hydration": len(synced_buckets.get("hydration", {})),
+        },
+        "recent_runs": history,
+    }
+    status_path.parent.mkdir(parents=True, exist_ok=True)
+    status_path.write_text(json.dumps(payload, indent=2), encoding="utf-8")
+
+
+def export_fitbit_style_csv(
+    gh_client: GoogleHealthClient,
+    since_utc: datetime,
+    export_dir: Path,
+) -> Path:
+    """Export daily steps rollup into a Fitbit-format CSV for Garmin Connect Web Import."""
+    start_date = since_utc.strftime("%Y-%m-%d")
+    end_date = datetime.now(timezone.utc).strftime("%Y-%m-%d")
+    rollups = gh_client.daily_steps_rollup(start_date, end_date)
+
+    export_dir.mkdir(parents=True, exist_ok=True)
+    out_path = export_dir / f"garmin_steps_import_{start_date}_to_{end_date}.csv"
+    with out_path.open("w", newline="", encoding="utf-8") as fh:
+        writer = csv.writer(fh)
+        writer.writerow(["Activities"])
+        writer.writerow(["Date", "Steps"])
+        for item in rollups:
+            start = item.get("startDate") or {}
+            if not start:
+                continue
+            date_str = f"{start['year']:04d}-{start['month']:02d}-{start['day']:02d}"
+            steps_val = (item.get("steps") or {}).get("countSum", 0)
+            writer.writerow([date_str, int(steps_val)])
+
+    logger.info("Exported daily steps CSV for Garmin Connect Web Import: %s", out_path)
+    return out_path
+
+
+def run_sync(
+    gh_client: GoogleHealthClient,
+    garmin_client: GarminBridgeClient,
+    state: SyncState,
+    since_utc: datetime,
+    enabled_types: set[str],
+    dry_run: bool = False,
+    status_path: Path | None = None,
+    lookback_days: int | None = None,
+) -> SyncSummary:
+    summary = SyncSummary()
+    garmin_client.connect()
+
+    if "exercises" in enabled_types:
+        exercises = gh_client.list_exercises(since_utc)
+        logger.info("Found %d Google Health exercises since %s.", len(exercises), since_utc.date())
+        for ex in exercises:
+            if state.is_synced("exercises", ex.record_id):
+                summary.exercises_skipped += 1
+                continue
+            try:
+                tcx_bytes = gh_client.export_exercise_tcx(ex)
+                status = garmin_client.upload_exercise_tcx(ex, tcx_bytes)
+                if not dry_run:
+                    state.mark_synced(
+                        "exercises",
+                        ex.record_id,
+                        {"type": ex.exercise_type, "start": ex.start_time.isoformat(), "status": status},
+                    )
+                summary.exercises_synced += 1
+            except Exception as exc:
+                logger.error("Failed to sync exercise %s: %s", ex.record_id, exc)
+                summary.errors += 1
+
+    if "body" in enabled_types:
+        weights = gh_client.list_body_measurements(since_utc)
+        logger.info("Found %d Google Health weight entries since %s.", len(weights), since_utc.date())
+        for rec in weights:
+            if state.is_synced("weight", rec.record_id):
+                summary.weights_skipped += 1
+                continue
+            try:
+                status = garmin_client.upload_weight(rec)
+                if not dry_run:
+                    state.mark_synced(
+                        "weight",
+                        rec.record_id,
+                        {"status": status},
+                    )
+                summary.weights_synced += 1
+            except Exception as exc:
+                logger.error("Failed to sync weight %s: %s", rec.record_id, exc)
+                summary.errors += 1
+
+    if "hydration" in enabled_types:
+        logs = gh_client.list_hydration_logs(since_utc)
+        logger.info("Found %d Google Health hydration entries since %s.", len(logs), since_utc.date())
+        for rec in logs:
+            if state.is_synced("hydration", rec.record_id):
+                summary.hydration_skipped += 1
+                continue
+            try:
+                status = garmin_client.upload_hydration(rec)
+                if not dry_run:
+                    state.mark_synced(
+                        "hydration",
+                        rec.record_id,
+                        {"status": status},
+                    )
+                summary.hydration_synced += 1
+            except Exception as exc:
+                logger.error("Failed to sync hydration %s: %s", rec.record_id, exc)
+                summary.errors += 1
+
+    if not dry_run:
+        state.touch_last_sync()
+        state.save()
+        if status_path is not None:
+            write_public_status(status_path, state, summary, enabled_types, lookback_days)
+
+    return summary
+
+
+def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
+    parser = argparse.ArgumentParser(
+        description="Sync Google Health API v4 data (workouts, weight/body fat, hydration) to Garmin Connect."
+    )
+    parser.add_argument(
+        "--days",
+        type=int,
+        default=7,
+        help="Lookback window in days when --since is not provided (default: 7).",
+    )
+    parser.add_argument(
+        "--since",
+        type=str,
+        default=None,
+        help="Start date in YYYY-MM-DD (UTC), overrides --days.",
+    )
+    parser.add_argument(
+        "--types",
+        type=str,
+        default="exercises,body,hydration",
+        help="Comma-separated data domains to sync: exercises,body,hydration.",
+    )
+    parser.add_argument(
+        "--dry-run",
+        action="store_true",
+        help="Fetch from Google Health and log planned uploads without writing to Garmin Connect.",
+    )
+    parser.add_argument(
+        "--export-csv",
+        action="store_true",
+        help="Also export daily steps rollup to a CSV for manual Garmin Connect Web import.",
+    )
+    parser.add_argument(
+        "--status-path",
+        type=str,
+        default="docs/status.json",
+        help="Path to write privacy-safe aggregate status JSON for GitHub Pages (default: docs/status.json).",
+    )
+    return parser.parse_args(argv)
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = parse_args(argv)
+    cfg = load_config()
+
+    if args.since:
+        since_utc = datetime.strptime(args.since, "%Y-%m-%d").replace(tzinfo=timezone.utc)
+        lookback_days = None
+    else:
+        since_utc = datetime.now(timezone.utc) - timedelta(days=args.days)
+        lookback_days = args.days
+
+    enabled_types = {t.strip().lower() for t in args.types.split(",") if t.strip()}
+    gh_client = GoogleHealthClient(token_path=cfg.google_token_path)
+    garmin_client = GarminBridgeClient(
+        token_dir=cfg.garmin_token_dir,
+        email=cfg.garmin_email,
+        password=cfg.garmin_password,
+        is_cn=cfg.garmin_is_cn,
+        dry_run=args.dry_run,
+    )
+    state = SyncState(cfg.state_path)
+
+    summary = run_sync(
+        gh_client=gh_client,
+        garmin_client=garmin_client,
+        state=state,
+        since_utc=since_utc,
+        enabled_types=enabled_types,
+        dry_run=args.dry_run,
+        status_path=Path(args.status_path) if args.status_path else None,
+        lookback_days=lookback_days,
+    )
+
+    if args.export_csv:
+        export_fitbit_style_csv(gh_client, since_utc, cfg.export_dir)
+
+    logger.info(
+        "Sync complete | exercises=%d (skipped %d) | weights=%d (skipped %d) | hydration=%d (skipped %d) | errors=%d",
+        summary.exercises_synced,
+        summary.exercises_skipped,
+        summary.weights_synced,
+        summary.weights_skipped,
+        summary.hydration_synced,
+        summary.hydration_skipped,
+        summary.errors,
+    )
+    return 1 if summary.errors else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
