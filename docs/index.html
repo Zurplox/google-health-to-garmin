@@ -385,10 +385,10 @@
         </div>
 
         <div class="row" style="margin-bottom: 10px;">
-          <input id="google-email-hint" type="email" placeholder="Optional: target Gmail (e.g. yourname@gmail.com)" />
+          <input id="google-email-hint" type="email" value="testgemini1214@gmail.com" placeholder="testgemini1214@gmail.com" />
         </div>
         <div class="row">
-          <button id="btn-google-login" class="btn-primary">Choose Account &amp; Sign in with Google →</button>
+          <button id="btn-google-login" class="btn-primary">Sign in as testgemini1214@gmail.com →</button>
           <a class="btn btn-subtle" href="https://github.com/Zurplox/google-health-to-garmin/settings/secrets/actions" target="_blank" rel="noopener">Open GitHub Secrets ↗</a>
         </div>
         <div id="msg-2" class="msg"></div>
@@ -602,10 +602,12 @@
       msg1.textContent = "Token cleared from this browser.";
     });
 
-    // Step 2: Google Health direct OAuth login with forced account selector
-    emailHintInput.value = localStorage.getItem("gh_bridge_google_email") || "";
+    // Step 2: Google Health direct OAuth login defaulting to testgemini1214@gmail.com
+    const DEFAULT_GOOGLE_EMAIL = "testgemini1214@gmail.com";
+    emailHintInput.value = localStorage.getItem("gh_bridge_google_email") || DEFAULT_GOOGLE_EMAIL;
+
     document.getElementById("btn-google-login").addEventListener("click", () => {
-      const emailHint = emailHintInput.value.trim();
+      const emailHint = emailHintInput.value.trim() || DEFAULT_GOOGLE_EMAIL;
       localStorage.setItem("gh_bridge_google_email", emailHint);
 
       const url = new URL("https://accounts.google.com/o/oauth2/v2/auth");
@@ -614,10 +616,8 @@
       url.searchParams.set("response_type", "code");
       url.searchParams.set("scope", GOOGLE_SCOPES);
       url.searchParams.set("access_type", "offline");
-      url.searchParams.set("prompt", "select_account consent");
-      if (emailHint) {
-        url.searchParams.set("login_hint", emailHint);
-      }
+      url.searchParams.set("prompt", "consent");
+      url.searchParams.set("login_hint", emailHint);
       window.location.href = url.toString();
     });
 
