@@ -6,12 +6,12 @@
   <title>Google Health → Garmin Connect Bridge</title>
   <style>
     :root {
-      --bg: #0c0f12;
-      --surface: #141920;
-      --surface-2: #1b222c;
-      --border: #26303d;
-      --text: #edf2f7;
-      --muted: #8b9bb0;
+      --bg: #0b0e13;
+      --surface: #131821;
+      --surface-2: #1a212d;
+      --border: #263142;
+      --text: #eef3f9;
+      --muted: #8e9eb4;
       --accent: #38bdf8;
       --accent-soft: rgba(56, 189, 248, 0.14);
       --ok: #34d399;
@@ -20,7 +20,7 @@
       --warn-soft: rgba(251, 191, 36, 0.14);
       --err: #f87171;
       --err-soft: rgba(248, 113, 113, 0.14);
-      --radius: 12px;
+      --radius: 14px;
       --mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
       --sans: -apple-system, BlinkMacSystemFont, "Segoe UI", Inter, Roboto, sans-serif;
     }
@@ -34,236 +34,248 @@
       -webkit-font-smoothing: antialiased;
     }
     .wrap {
-      max-width: 1020px;
+      max-width: 920px;
       margin: 0 auto;
-      padding: 36px 20px 64px;
+      padding: 32px 18px 72px;
     }
     header {
       display: flex;
       flex-wrap: wrap;
       justify-content: space-between;
-      align-items: flex-start;
-      gap: 16px;
-      padding-bottom: 24px;
+      align-items: center;
+      gap: 14px;
+      padding-bottom: 22px;
       border-bottom: 1px solid var(--border);
-      margin-bottom: 28px;
+      margin-bottom: 24px;
     }
     .eyebrow {
       font-family: var(--mono);
-      font-size: 12px;
+      font-size: 11.5px;
       text-transform: uppercase;
       letter-spacing: 0.08em;
       color: var(--accent);
-      margin-bottom: 6px;
+      margin-bottom: 4px;
     }
     h1 {
       margin: 0;
-      font-size: 28px;
+      font-size: 26px;
       font-weight: 700;
       letter-spacing: -0.02em;
     }
     .subtitle {
-      margin: 6px 0 0;
+      margin: 4px 0 0;
       color: var(--muted);
-      font-size: 14px;
+      font-size: 13.5px;
     }
     .pill {
       display: inline-flex;
       align-items: center;
       gap: 8px;
-      padding: 7px 13px;
+      padding: 7px 14px;
       border-radius: 999px;
-      font-size: 13px;
+      font-size: 12.5px;
       font-weight: 600;
       border: 1px solid var(--border);
       background: var(--surface);
     }
-    .dot {
-      width: 8px;
-      height: 8px;
-      border-radius: 50%;
-      background: var(--warn);
-    }
+    .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--warn); }
     .pill.ok { border-color: rgba(52, 211, 153, 0.35); background: var(--ok-soft); color: var(--ok); }
     .pill.ok .dot { background: var(--ok); }
     .pill.error { border-color: rgba(248, 113, 113, 0.35); background: var(--err-soft); color: var(--err); }
     .pill.error .dot { background: var(--err); }
     .pill.pending { border-color: rgba(251, 191, 36, 0.35); background: var(--warn-soft); color: var(--warn); }
 
-    .grid-3 {
+    .kpi-grid {
       display: grid;
-      grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
-      gap: 14px;
-      margin-bottom: 24px;
+      grid-template-columns: repeat(3, 1fr);
+      gap: 12px;
+      margin-bottom: 26px;
     }
-    .card {
+    @media (max-width: 600px) { .kpi-grid { grid-template-columns: 1fr; } }
+    .kpi {
       background: var(--surface);
       border: 1px solid var(--border);
       border-radius: var(--radius);
-      padding: 20px;
-      margin-bottom: 20px;
+      padding: 16px 18px;
     }
-    .grid-3 .card, .grid-2 .card { margin-bottom: 0; }
     .kpi-label {
-      font-size: 12px;
+      font-family: var(--mono);
+      font-size: 11px;
       text-transform: uppercase;
       letter-spacing: 0.06em;
       color: var(--muted);
-      font-family: var(--mono);
     }
     .kpi-val {
-      font-size: 32px;
+      font-size: 30px;
       font-weight: 700;
-      margin-top: 6px;
+      margin-top: 4px;
       letter-spacing: -0.02em;
     }
-    .kpi-sub {
-      font-size: 12px;
-      color: var(--muted);
-      margin-top: 4px;
-    }
 
-    .grid-2 {
+    .wizard {
+      display: flex;
+      flex-direction: column;
+      gap: 16px;
+      margin-bottom: 26px;
+    }
+    .step-card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 20px 22px;
+      transition: border-color 0.15s ease;
+    }
+    .step-card.done { border-color: rgba(52, 211, 153, 0.45); }
+    .step-card.highlight { border-color: var(--ok); box-shadow: 0 0 0 1px rgba(52, 211, 153, 0.25); }
+    .step-head {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 12px;
+      margin-bottom: 10px;
+    }
+    .step-title-wrap {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+    }
+    .step-badge {
+      width: 28px;
+      height: 28px;
+      border-radius: 8px;
+      background: var(--accent-soft);
+      color: var(--accent);
+      font-family: var(--mono);
+      font-size: 13px;
+      font-weight: 700;
       display: grid;
-      grid-template-columns: 1.1fr 1fr;
-      gap: 18px;
-      margin-bottom: 24px;
+      place-items: center;
+      flex-shrink: 0;
     }
-    @media (max-width: 780px) {
-      .grid-2 { grid-template-columns: 1fr; }
+    .step-card.done .step-badge {
+      background: var(--ok-soft);
+      color: var(--ok);
     }
-
-    h2 {
-      margin: 0 0 12px;
+    .step-title {
       font-size: 16px;
       font-weight: 650;
-      letter-spacing: -0.01em;
+      margin: 0;
     }
-    label {
-      display: block;
-      font-size: 12px;
-      color: var(--muted);
-      margin: 12px 0 5px;
+    .step-status {
       font-family: var(--mono);
+      font-size: 11.5px;
+      padding: 4px 10px;
+      border-radius: 999px;
+      background: var(--surface-2);
+      color: var(--muted);
+    }
+    .step-status.ok { background: var(--ok-soft); color: var(--ok); }
+    .step-status.warn { background: var(--warn-soft); color: var(--warn); }
+
+    .step-desc {
+      margin: 0 0 14px;
+      font-size: 13.5px;
+      color: var(--muted);
+    }
+    .row {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 10px;
+      align-items: center;
     }
     input[type="text"], input[type="password"], input[type="number"] {
-      width: 100%;
       padding: 10px 12px;
-      border-radius: 8px;
+      border-radius: 9px;
       border: 1px solid var(--border);
       background: var(--surface-2);
       color: var(--text);
       font-size: 13.5px;
       font-family: var(--mono);
+      flex: 1;
+      min-width: 220px;
     }
-    input:focus {
-      outline: none;
-      border-color: var(--accent);
-    }
-    .row {
-      display: flex;
-      gap: 10px;
-      align-items: center;
-      flex-wrap: wrap;
-      margin-top: 12px;
-    }
-    .check-group {
-      display: flex;
-      gap: 14px;
-      flex-wrap: wrap;
-      margin-top: 8px;
-      font-size: 13px;
-    }
-    .check-group label {
+    input:focus { outline: none; border-color: var(--accent); }
+
+    button, a.btn {
       display: inline-flex;
       align-items: center;
-      gap: 6px;
-      margin: 0;
-      color: var(--text);
-      font-family: var(--sans);
-      cursor: pointer;
-    }
-    button {
-      padding: 10px 15px;
-      border-radius: 8px;
+      justify-content: center;
+      gap: 8px;
+      padding: 10px 16px;
+      border-radius: 9px;
       border: 1px solid transparent;
       font-size: 13.5px;
       font-weight: 600;
       cursor: pointer;
-      transition: opacity 0.15s ease;
+      text-decoration: none;
+      transition: opacity 0.15s ease, transform 0.05s ease;
     }
-    button:hover { opacity: 0.9; }
-    button:disabled { opacity: 0.5; cursor: not-allowed; }
-    .btn-primary { background: var(--accent); color: #06131c; }
+    button:hover, a.btn:hover { opacity: 0.92; }
+    button:active, a.btn:active { transform: translateY(1px); }
+    button:disabled { opacity: 0.45; cursor: not-allowed; }
+    .btn-primary { background: var(--accent); color: #05131c; }
     .btn-ok { background: var(--ok); color: #041d15; }
-    .btn-ghost { background: transparent; border-color: var(--border); color: var(--muted); }
-    .msg {
+    .btn-ghost { background: var(--surface-2); border-color: var(--border); color: var(--text); }
+    .btn-subtle { background: transparent; border-color: var(--border); color: var(--muted); }
+
+    .code-box {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      background: var(--surface-2);
+      border: 1px solid var(--border);
+      border-radius: 9px;
+      padding: 9px 12px;
       margin-top: 12px;
+      font-family: var(--mono);
+      font-size: 12.5px;
+      color: #cbd5e1;
+      overflow-x: auto;
+    }
+    .code-box button {
+      padding: 5px 10px;
+      font-size: 12px;
+      flex-shrink: 0;
+    }
+    .msg {
+      margin-top: 10px;
       font-size: 13px;
-      min-height: 20px;
       color: var(--muted);
     }
     .msg.ok { color: var(--ok); }
     .msg.err { color: var(--err); }
     .msg a { color: var(--accent); }
 
-    .banner {
-      display: none;
-      background: var(--ok-soft);
-      border: 1px solid rgba(52, 211, 153, 0.35);
-      border-radius: var(--radius);
-      padding: 16px 18px;
-      margin-bottom: 22px;
-    }
-    .banner.show { display: block; }
-
-    .steps {
-      list-style: none;
-      padding: 0;
-      margin: 0;
+    .check-group {
       display: flex;
-      flex-direction: column;
-      gap: 11px;
-    }
-    .steps li {
-      display: flex;
-      gap: 12px;
+      gap: 16px;
+      flex-wrap: wrap;
       font-size: 13.5px;
+      margin-bottom: 14px;
+    }
+    .check-group label {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      cursor: pointer;
+    }
+    details {
+      margin-top: 12px;
+      font-size: 12.5px;
       color: var(--muted);
     }
-    .step-num {
-      flex: 0 0 24px;
-      height: 24px;
-      border-radius: 6px;
-      background: var(--accent-soft);
-      color: var(--accent);
-      font-family: var(--mono);
-      font-size: 12px;
-      font-weight: 700;
-      display: grid;
-      place-items: center;
-      margin-top: 1px;
-    }
-    .steps strong { color: var(--text); }
-    code {
-      font-family: var(--mono);
-      font-size: 12px;
-      background: var(--surface-2);
-      padding: 2px 6px;
-      border-radius: 5px;
-      color: #cbd5e1;
-    }
+    summary { cursor: pointer; color: var(--accent); font-weight: 500; }
 
-    table {
-      width: 100%;
-      border-collapse: collapse;
-      font-size: 13px;
+    .card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 20px 22px;
     }
-    th, td {
-      text-align: left;
-      padding: 10px 12px;
-      border-bottom: 1px solid var(--border);
-    }
+    h2 { margin: 0 0 12px; font-size: 15.5px; font-weight: 650; }
+    table { width: 100%; border-collapse: collapse; font-size: 13px; }
+    th, td { text-align: left; padding: 10px 10px; border-bottom: 1px solid var(--border); }
     th {
       font-family: var(--mono);
       font-size: 11px;
@@ -281,9 +293,9 @@
     }
     .tag.ok { background: var(--ok-soft); color: var(--ok); }
     .tag.error { background: var(--err-soft); color: var(--err); }
-    .empty { color: var(--muted); font-size: 13.5px; padding: 12px 0 4px; }
+    .empty { color: var(--muted); font-size: 13.5px; padding: 8px 0; }
     footer {
-      margin-top: 24px;
+      margin-top: 22px;
       font-size: 12px;
       color: var(--muted);
       display: flex;
@@ -297,129 +309,146 @@
   <div class="wrap">
     <header>
       <div>
-        <div class="eyebrow">100% GitHub-Native · Google Health API v4 → Garmin Connect</div>
-        <h1>Health Sync Bridge</h1>
-        <p class="subtitle">Zero-host workout, body composition, and hydration pipeline powered by GitHub Actions &amp; GitHub Pages.</p>
+        <div class="eyebrow">Zurplox/google-health-to-garmin · 100% GitHub-Native</div>
+        <h1>Google Health → Garmin Bridge</h1>
+        <p class="subtitle">Follow Steps 1 → 4 once. After that, GitHub Actions syncs automatically every 6 hours.</p>
       </div>
       <div id="status-pill" class="pill pending">
         <span class="dot"></span>
-        <span id="status-text">Loading status…</span>
+        <span id="status-text">Loading…</span>
       </div>
     </header>
 
-    <div id="oauth-banner" class="banner">
-      <strong style="color: var(--ok);">Google Health authorization code captured!</strong>
-      <p class="subtitle" style="margin:6px 0 10px; color: var(--text);">
-        Click below to send this code to <code>auth-google.yml</code> (which exchanges it for <code>GOOGLE_TOKEN_B64</code>), or copy the code to run the workflow manually in GitHub Actions.
-      </p>
-      <div class="row" style="margin-top:0;">
-        <button id="btn-dispatch-google" class="btn-ok">Save Token via GitHub Actions</button>
-        <button id="btn-copy-code" class="btn-ghost">Copy Auth Code</button>
-      </div>
-      <div id="oauth-banner-msg" class="msg"></div>
-    </div>
-
-    <section class="grid-3">
-      <div class="card">
+    <section class="kpi-grid">
+      <div class="kpi">
         <div class="kpi-label">Exercises Synced</div>
         <div class="kpi-val" id="kpi-exercises">—</div>
-        <div class="kpi-sub">Native TCX + fallback export</div>
       </div>
-      <div class="card">
+      <div class="kpi">
         <div class="kpi-label">Body Entries</div>
         <div class="kpi-val" id="kpi-body">—</div>
-        <div class="kpi-sub">Weight + paired body fat %</div>
       </div>
-      <div class="card">
+      <div class="kpi">
         <div class="kpi-label">Hydration Logs</div>
         <div class="kpi-val" id="kpi-hydration">—</div>
-        <div class="kpi-sub">Daily fluid intake (ml)</div>
       </div>
     </section>
 
-    <section class="grid-2">
-      <div class="card">
-        <h2>Trigger Manual Sync</h2>
-        <p class="subtitle" style="margin-top:0">
-          Dispatches <code>sync.yml</code> via the GitHub API. Your PAT stays strictly in this browser's <code>localStorage</code>.
+    <main class="wizard">
+      <!-- STEP 1 -->
+      <section class="step-card" id="step-1">
+        <div class="step-head">
+          <div class="step-title-wrap">
+            <div class="step-badge" id="badge-1">1</div>
+            <h2 class="step-title">Connect This Dashboard to GitHub</h2>
+          </div>
+          <span class="step-status" id="status-1">Not connected</span>
+        </div>
+        <p class="step-desc">
+          Paste a Fine-Grained GitHub PAT scoped only to <code>Zurplox/google-health-to-garmin</code> (<strong>Actions: Read &amp; Write</strong>). Saved only in this browser's <code>localStorage</code>.
+        </p>
+        <div class="row">
+          <input id="pat" type="password" placeholder="github_pat_…" autocomplete="off" />
+          <button id="btn-connect-gh" class="btn-primary">Test &amp; Save</button>
+          <a class="btn btn-subtle" href="https://github.com/settings/personal-access-tokens/new" target="_blank" rel="noopener">Create Token ↗</a>
+          <button id="btn-clear-pat" class="btn-subtle">Clear</button>
+        </div>
+        <div id="msg-1" class="msg"></div>
+      </section>
+
+      <!-- STEP 2 -->
+      <section class="step-card" id="step-2">
+        <div class="step-head">
+          <div class="step-title-wrap">
+            <div class="step-badge" id="badge-2">2</div>
+            <h2 class="step-title">Sign in to Google Health (2FA)</h2>
+          </div>
+          <span class="step-status" id="status-2">Ready</span>
+        </div>
+        <p class="step-desc">
+          Your Google OAuth Client ID is pre-configured. Click below to sign in with Google + 2FA directly—no Google password is ever stored.
         </p>
 
-        <label for="repo">GitHub Repository (owner/repo)</label>
-        <input id="repo" type="text" placeholder="Zurplox/google-health-to-garmin" />
-
-        <label for="pat">Fine-Grained PAT (Actions: Read &amp; Write)</label>
-        <input id="pat" type="password" placeholder="github_pat_…" />
+        <div id="google-callback-box" style="display:none; margin-bottom: 14px; padding: 14px; border-radius: 10px; background: var(--ok-soft); border: 1px solid rgba(52,211,153,0.35);">
+          <strong style="color: var(--ok);">✓ Google login complete! Authorization code captured.</strong>
+          <p class="step-desc" style="color: var(--text); margin: 6px 0 10px;">
+            Click <strong>Save Google Token Now</strong> to store your refreshable token in GitHub Secrets automatically.
+          </p>
+          <div class="row">
+            <button id="btn-save-google" class="btn-ok">Save Google Token Now</button>
+            <button id="btn-copy-code" class="btn-ghost">Copy Code</button>
+          </div>
+        </div>
 
         <div class="row">
-          <div style="flex:1; min-width:110px;">
-            <label for="days" style="margin-top:0">Lookback Days</label>
-            <input id="days" type="number" min="1" max="90" value="7" />
+          <button id="btn-google-login" class="btn-primary">Sign in with Google Health →</button>
+          <a class="btn btn-subtle" href="https://github.com/Zurplox/google-health-to-garmin/settings/secrets/actions" target="_blank" rel="noopener">Open GitHub Secrets ↗</a>
+        </div>
+        <div id="msg-2" class="msg"></div>
+
+        <details>
+          <summary>First-time Google Cloud check (click if you see redirect_uri_mismatch)</summary>
+          <p style="margin:8px 0 4px;">Make sure this exact URL is added under <strong>Authorized redirect URIs</strong> in <a href="https://console.cloud.google.com/apis/credentials" target="_blank" rel="noopener" style="color:var(--accent);">Google Cloud Console</a>, and that <code>GOOGLE_CLIENT_ID</code>, <code>GOOGLE_CLIENT_SECRET</code>, and <code>GH_ADMIN_PAT</code> are in GitHub Secrets:</p>
+          <div class="code-box">
+            <span id="redirect-uri-text">https://zurplox.github.io/google-health-to-garmin/</span>
+            <button class="btn-ghost" data-copy-target="redirect-uri-text">Copy</button>
           </div>
-          <div style="flex:2; min-width:180px;">
-            <label style="margin-top:0">Data Domains</label>
-            <div class="check-group">
-              <label><input type="checkbox" id="t-exercises" checked /> Exercises</label>
-              <label><input type="checkbox" id="t-body" checked /> Body</label>
-              <label><input type="checkbox" id="t-hydration" checked /> Hydration</label>
-            </div>
+        </details>
+      </section>
+
+      <!-- STEP 3 -->
+      <section class="step-card" id="step-3">
+        <div class="step-head">
+          <div class="step-title-wrap">
+            <div class="step-badge" id="badge-3">3</div>
+            <h2 class="step-title">Sign in to Garmin Connect (2FA, No Stored Password)</h2>
           </div>
+          <span class="step-status">1-time browser terminal</span>
         </div>
-
-        <div class="check-group" style="margin-top:14px;">
-          <label><input type="checkbox" id="dry-run" /> Dry run (preview only, no Garmin writes)</label>
+        <p class="step-desc">
+          Garmin doesn't offer a personal web OAuth button, so open a 1-click GitHub Codespace in your browser (Python 3.12 + packages auto-install), run the command below to sign in with 2FA, and paste the printed <code>GARMIN_TOKENS_B64</code> into GitHub Secrets.
+        </p>
+        <div class="row">
+          <a class="btn btn-primary" href="https://codespaces.new/Zurplox/google-health-to-garmin" target="_blank" rel="noopener">Open Garmin 2FA Login (Codespaces) ↗</a>
+          <a class="btn btn-ghost" href="https://github.com/Zurplox/google-health-to-garmin/settings/secrets/actions/new" target="_blank" rel="noopener">Paste GARMIN_TOKENS_B64 Secret ↗</a>
         </div>
-
-        <div class="row" style="margin-top:16px;">
-          <button id="btn-trigger" class="btn-primary">Run Sync Now</button>
-          <button id="btn-save" class="btn-ghost">Save Settings</button>
-          <button id="btn-clear" class="btn-ghost">Clear PAT</button>
+        <div class="code-box">
+          <span id="garmin-cmd">python scripts/auth_garmin.py</span>
+          <button class="btn-ghost" data-copy-target="garmin-cmd">Copy Command</button>
         </div>
-        <div id="trigger-msg" class="msg"></div>
-      </div>
+      </section>
 
-      <div class="card">
-        <h2>Zero-Host Auth Bootstrap</h2>
-        <p class="subtitle" style="margin-top:0">
-          Connect Google Health &amp; Garmin Connect without running Python locally.
+      <!-- STEP 4 -->
+      <section class="step-card" id="step-4">
+        <div class="step-head">
+          <div class="step-title-wrap">
+            <div class="step-badge" id="badge-4">4</div>
+            <h2 class="step-title">Test &amp; Run Your Sync</h2>
+          </div>
+          <span class="step-status">Auto-runs every 6h</span>
+        </div>
+        <p class="step-desc">
+          Always run a <strong>Dry Run</strong> first to verify both tokens without writing to Garmin Connect, then click <strong>Sync Live Now</strong>.
         </p>
 
-        <label for="google-client-id">Google Cloud OAuth Client ID (Web App)</label>
-        <input id="google-client-id" type="text" placeholder="123456789-xxxx.apps.googleusercontent.com" />
-        <div class="row">
-          <button id="btn-google-oauth" class="btn-primary">Connect Google Health</button>
+        <div class="check-group">
+          <label><input type="checkbox" id="t-exercises" checked /> Exercises (TCX)</label>
+          <label><input type="checkbox" id="t-body" checked /> Weight &amp; Body Fat</label>
+          <label><input type="checkbox" id="t-hydration" checked /> Hydration</label>
+          <label style="margin-left:auto;">
+            Lookback days:
+            <input id="days" type="number" min="1" max="90" value="7" style="min-width:72px; width:72px; flex:0; padding:6px 8px; margin-left:6px;" />
+          </label>
         </div>
-        <div id="google-auth-msg" class="msg"></div>
 
-        <label for="garmin-mfa" style="margin-top:14px;">Garmin Connect Login (Optional 6-Digit MFA)</label>
-        <input id="garmin-mfa" type="text" placeholder="Leave blank if MFA is off" />
         <div class="row">
-          <button id="btn-garmin-auth" class="btn-ghost">Run Garmin Auth Workflow</button>
+          <button id="btn-dry-run" class="btn-ghost">1. Test Dry Run</button>
+          <button id="btn-live-sync" class="btn-ok">2. Sync Live Now</button>
+          <a class="btn btn-subtle" href="https://github.com/Zurplox/google-health-to-garmin/actions" target="_blank" rel="noopener">View Live Logs ↗</a>
         </div>
-        <div id="garmin-auth-msg" class="msg"></div>
-      </div>
-    </section>
-
-    <section class="card">
-      <h2>100% GitHub-Only Setup Checklist</h2>
-      <ol class="steps">
-        <li>
-          <span class="step-num">1</span>
-          <div><strong>Google Cloud Console</strong> — Enable <em>Google Health API</em>, create an OAuth 2.0 <strong>Web application</strong> client, and add <code id="redirect-uri-display">https://zurplox.github.io/google-health-to-garmin/</code> as an <strong>Authorized redirect URI</strong>.</div>
-        </li>
-        <li>
-          <span class="step-num">2</span>
-          <div><strong>GitHub Secrets</strong> — In <em>Settings → Secrets → Actions</em>, add <code>GOOGLE_CLIENT_ID</code>, <code>GOOGLE_CLIENT_SECRET</code>, <code>GARMIN_EMAIL</code>, <code>GARMIN_PASSWORD</code>, and <code>GH_ADMIN_PAT</code> (Fine-Grained PAT with <em>Secrets: Read &amp; Write</em>).</div>
-        </li>
-        <li>
-          <span class="step-num">3</span>
-          <div><strong>Bootstrap both tokens from this page</strong> — Click <strong>Connect Google Health</strong> (then <strong>Save Token via GitHub Actions</strong>) and click <strong>Run Garmin Auth Workflow</strong>. Both tokens are stored encrypted in GitHub Secrets.</div>
-        </li>
-        <li>
-          <span class="step-num">4</span>
-          <div><strong>Test &amp; relax</strong> — Click <strong>Run Sync Now</strong> with <em>Dry run</em> checked, then run live. GitHub Actions syncs every 6 hours and updates this dashboard automatically.</div>
-        </li>
-      </ol>
-    </section>
+        <div id="msg-4" class="msg"></div>
+      </section>
+    </main>
 
     <section class="card">
       <h2>Recent Sync Runs</h2>
@@ -428,11 +457,13 @@
 
     <footer>
       <span id="last-sync-label">Last sync: never</span>
-      <span>Privacy mode: only aggregate counts are written to <code>docs/status.json</code>.</span>
+      <span>Privacy-safe telemetry: only aggregate counts are stored in <code>docs/status.json</code>.</span>
     </footer>
   </div>
 
   <script>
+    const REPO = "Zurplox/google-health-to-garmin";
+    const GOOGLE_CLIENT_ID = "530230448642-0kknnj6fgbc3vfmaa8u7io8s3rb38kpd.apps.googleusercontent.com";
     const GOOGLE_SCOPES = [
       "https://www.googleapis.com/auth/googlehealth.activity_and_fitness.readonly",
       "https://www.googleapis.com/auth/googlehealth.location.readonly",
@@ -441,40 +472,16 @@
       "https://www.googleapis.com/auth/googlehealth.sleep.readonly",
     ].join(" ");
 
-    const els = {
-      pill: document.getElementById("status-pill"),
-      statusText: document.getElementById("status-text"),
-      ex: document.getElementById("kpi-exercises"),
-      body: document.getElementById("kpi-body"),
-      hyd: document.getElementById("kpi-hydration"),
-      runs: document.getElementById("runs-container"),
-      lastSync: document.getElementById("last-sync-label"),
-      repo: document.getElementById("repo"),
-      pat: document.getElementById("pat"),
-      days: document.getElementById("days"),
-      dryRun: document.getElementById("dry-run"),
-      msg: document.getElementById("trigger-msg"),
-      btnTrigger: document.getElementById("btn-trigger"),
-      googleClientId: document.getElementById("google-client-id"),
-      googleAuthMsg: document.getElementById("google-auth-msg"),
-      garminMfa: document.getElementById("garmin-mfa"),
-      garminAuthMsg: document.getElementById("garmin-auth-msg"),
-      oauthBanner: document.getElementById("oauth-banner"),
-      oauthBannerMsg: document.getElementById("oauth-banner-msg"),
-      redirectDisplay: document.getElementById("redirect-uri-display"),
-    };
+    const patInput = document.getElementById("pat");
+    const msg1 = document.getElementById("msg-1");
+    const msg2 = document.getElementById("msg-2");
+    const msg4 = document.getElementById("msg-4");
 
-    function currentRedirectUri() {
-      return `${window.location.origin}${window.location.pathname}`;
-    }
-
-    function inferRepo() {
-      const host = window.location.hostname;
-      const parts = window.location.pathname.split("/").filter(Boolean);
-      if (host.endsWith(".github.io") && parts.length >= 1) {
-        return `${host.replace(".github.io", "")}/${parts[0]}`;
+    function redirectUri() {
+      if (window.location.protocol.startsWith("http")) {
+        return `${window.location.origin}${window.location.pathname}`;
       }
-      return "Zurplox/google-health-to-garmin";
+      return "https://zurplox.github.io/google-health-to-garmin/";
     }
 
     function fmtTime(iso) {
@@ -483,25 +490,59 @@
       return Number.isNaN(d.getTime()) ? iso : d.toLocaleString();
     }
 
-    async function dispatchWorkflow(workflowFile, inputs, msgEl) {
-      const repo = els.repo.value.trim();
-      const pat = els.pat.value.trim();
-      if (!repo || !repo.includes("/")) {
-        msgEl.className = "msg err";
-        msgEl.textContent = "Enter your GitHub repository as owner/repo.";
+    function setStep1Connected(connected, text) {
+      const card = document.getElementById("step-1");
+      const badge = document.getElementById("badge-1");
+      const status = document.getElementById("status-1");
+      card.classList.toggle("done", connected);
+      badge.textContent = connected ? "✓" : "1";
+      status.textContent = text;
+      status.className = connected ? "step-status ok" : "step-status";
+    }
+
+    async function verifyPat(token) {
+      if (!token) {
+        setStep1Connected(false, "Not connected");
         return false;
       }
+      try {
+        const res = await fetch(`https://api.github.com/repos/${REPO}`, {
+          headers: {
+            "Authorization": `Bearer ${token}`,
+            "Accept": "application/vnd.github+json",
+            "X-GitHub-Api-Version": "2022-11-28",
+          },
+        });
+        if (res.ok) {
+          setStep1Connected(true, "Connected ✓");
+          msg1.className = "msg ok";
+          msg1.textContent = `Connected to ${REPO}. You're ready for Steps 2–4.`;
+          return true;
+        }
+        setStep1Connected(false, "Invalid token");
+        msg1.className = "msg err";
+        msg1.textContent = `GitHub rejected this token (HTTP ${res.status}). Check repo scope & expiration.`;
+        return false;
+      } catch (err) {
+        msg1.className = "msg err";
+        msg1.textContent = `Connection check failed: ${err.message}`;
+        return false;
+      }
+    }
+
+    async function dispatchWorkflow(workflowFile, inputs, msgEl) {
+      const pat = patInput.value.trim();
       if (!pat) {
         msgEl.className = "msg err";
-        msgEl.textContent = "Enter your Fine-Grained PAT (Actions: Read & Write) in the Sync panel first.";
+        msgEl.textContent = "Complete Step 1 first (paste your GitHub PAT above).";
+        document.getElementById("step-1").scrollIntoView({ behavior: "smooth" });
         return false;
       }
-
       msgEl.className = "msg";
-      msgEl.textContent = `Dispatching ${workflowFile}…`;
+      msgEl.textContent = `Starting ${workflowFile}…`;
 
       const res = await fetch(
-        `https://api.github.com/repos/${repo}/actions/workflows/${workflowFile}/dispatches`,
+        `https://api.github.com/repos/${REPO}/actions/workflows/${workflowFile}/dispatches`,
         {
           method: "POST",
           headers: {
@@ -516,44 +557,150 @@
 
       if (res.status === 204) {
         msgEl.className = "msg ok";
-        msgEl.innerHTML = `Dispatched! Track progress in <a href="https://github.com/${repo}/actions" target="_blank" rel="noopener">GitHub Actions</a>.`;
+        msgEl.innerHTML = `Triggered! Watch live progress in <a href="https://github.com/${REPO}/actions" target="_blank" rel="noopener">GitHub Actions ↗</a>.`;
         return true;
       }
       const detail = await res.text();
       msgEl.className = "msg err";
-      msgEl.textContent = `Dispatch failed (HTTP ${res.status}): ${detail}`;
+      msgEl.textContent = `Failed (HTTP ${res.status}): ${detail}`;
       return false;
     }
 
+    // Copy buttons
+    document.querySelectorAll("[data-copy-target]").forEach(btn => {
+      btn.addEventListener("click", async () => {
+        const text = document.getElementById(btn.dataset.copyTarget).textContent.trim();
+        await navigator.clipboard.writeText(text);
+        const orig = btn.textContent;
+        btn.textContent = "Copied ✓";
+        setTimeout(() => (btn.textContent = orig), 1500);
+      });
+    });
+
+    // Step 1 handlers
+    const savedPat = localStorage.getItem("gh_bridge_pat") || "";
+    patInput.value = savedPat;
+    if (savedPat) verifyPat(savedPat);
+
+    document.getElementById("btn-connect-gh").addEventListener("click", async () => {
+      const tok = patInput.value.trim();
+      localStorage.setItem("gh_bridge_pat", tok);
+      await verifyPat(tok);
+    });
+
+    document.getElementById("btn-clear-pat").addEventListener("click", () => {
+      localStorage.removeItem("gh_bridge_pat");
+      patInput.value = "";
+      setStep1Connected(false, "Not connected");
+      msg1.className = "msg";
+      msg1.textContent = "Token cleared from this browser.";
+    });
+
+    // Step 2: Google Health direct OAuth login + callback capture
+    document.getElementById("redirect-uri-text").textContent = redirectUri();
+    document.getElementById("btn-google-login").addEventListener("click", () => {
+      const url = new URL("https://accounts.google.com/o/oauth2/v2/auth");
+      url.searchParams.set("client_id", GOOGLE_CLIENT_ID);
+      url.searchParams.set("redirect_uri", redirectUri());
+      url.searchParams.set("response_type", "code");
+      url.searchParams.set("scope", GOOGLE_SCOPES);
+      url.searchParams.set("access_type", "offline");
+      url.searchParams.set("prompt", "consent");
+      window.location.href = url.toString();
+    });
+
+    const capturedCode = new URLSearchParams(window.location.search).get("code");
+    if (capturedCode) {
+      const step2 = document.getElementById("step-2");
+      step2.classList.add("highlight");
+      document.getElementById("google-callback-box").style.display = "block";
+      document.getElementById("status-2").textContent = "Code captured!";
+      document.getElementById("status-2").className = "step-status ok";
+
+      document.getElementById("btn-copy-code").addEventListener("click", async () => {
+        await navigator.clipboard.writeText(capturedCode);
+        msg2.className = "msg ok";
+        msg2.textContent = "Authorization code copied.";
+      });
+
+      document.getElementById("btn-save-google").addEventListener("click", async () => {
+        const ok = await dispatchWorkflow(
+          "auth-google.yml",
+          { auth_code: capturedCode, redirect_uri: redirectUri() },
+          msg2
+        );
+        if (ok) {
+          step2.classList.remove("highlight");
+          step2.classList.add("done");
+          document.getElementById("badge-2").textContent = "✓";
+          document.getElementById("status-2").textContent = "Token saving…";
+          window.history.replaceState({}, document.title, window.location.pathname);
+        }
+      });
+    }
+
+    // Step 4: Dry run & Live sync buttons
+    function selectedTypes() {
+      const out = [];
+      if (document.getElementById("t-exercises").checked) out.push("exercises");
+      if (document.getElementById("t-body").checked) out.push("body");
+      if (document.getElementById("t-hydration").checked) out.push("hydration");
+      return out;
+    }
+
+    async function triggerSync(dryRun) {
+      const types = selectedTypes();
+      if (!types.length) {
+        msg4.className = "msg err";
+        msg4.textContent = "Select at least one data type above.";
+        return;
+      }
+      await dispatchWorkflow(
+        "sync.yml",
+        {
+          days: String(document.getElementById("days").value || 7),
+          types: types.join(","),
+          dry_run: dryRun,
+        },
+        msg4
+      );
+    }
+
+    document.getElementById("btn-dry-run").addEventListener("click", () => triggerSync(true));
+    document.getElementById("btn-live-sync").addEventListener("click", () => triggerSync(false));
+
+    // Load live status.json
     async function loadStatus() {
+      const pill = document.getElementById("status-pill");
+      const statusText = document.getElementById("status-text");
+      const runsEl = document.getElementById("runs-container");
       try {
         const res = await fetch(`./status.json?t=${Date.now()}`);
         if (!res.ok) throw new Error(`HTTP ${res.status}`);
         const data = await res.json();
 
-        els.ex.textContent = data.totals?.exercises ?? 0;
-        els.body.textContent = data.totals?.body ?? 0;
-        els.hyd.textContent = data.totals?.hydration ?? 0;
-        els.lastSync.textContent = `Last sync: ${fmtTime(data.last_sync_utc)}`;
+        document.getElementById("kpi-exercises").textContent = data.totals?.exercises ?? 0;
+        document.getElementById("kpi-body").textContent = data.totals?.body ?? 0;
+        document.getElementById("kpi-hydration").textContent = data.totals?.hydration ?? 0;
+        document.getElementById("last-sync-label").textContent = `Last sync: ${fmtTime(data.last_sync_utc)}`;
 
-        els.pill.className = "pill";
+        pill.className = "pill";
         if (data.last_status === "ok") {
-          els.pill.classList.add("ok");
-          els.statusText.textContent = "Healthy";
+          pill.classList.add("ok");
+          statusText.textContent = "Healthy";
         } else if (data.last_status === "error") {
-          els.pill.classList.add("error");
-          els.statusText.textContent = "Last Run Had Errors";
+          pill.classList.add("error");
+          statusText.textContent = "Last Run Had Errors";
         } else {
-          els.pill.classList.add("pending");
-          els.statusText.textContent = "Awaiting First Sync";
+          pill.classList.add("pending");
+          statusText.textContent = "Awaiting First Sync";
         }
 
         const runs = data.recent_runs || [];
         if (!runs.length) {
-          els.runs.innerHTML = '<div class="empty">No sync runs recorded yet. Complete the setup checklist above, then trigger your first sync.</div>';
+          runsEl.innerHTML = '<div class="empty">No sync runs yet — finish Steps 1–4 above to run your first sync.</div>';
           return;
         }
-
         const rows = runs.map(r => `
           <tr>
             <td>${fmtTime(r.timestamp_utc)}</td>
@@ -563,123 +710,19 @@
             <td>${r.errors ?? 0}</td>
           </tr>
         `).join("");
-
-        els.runs.innerHTML = `
+        runsEl.innerHTML = `
           <table>
             <thead>
-              <tr>
-                <th>Time</th>
-                <th>Status</th>
-                <th>Synced (Ex / Body / Hyd)</th>
-                <th>Deduplicated</th>
-                <th>Errors</th>
-              </tr>
+              <tr><th>Time</th><th>Status</th><th>Synced (Ex / Body / Hyd)</th><th>Deduplicated</th><th>Errors</th></tr>
             </thead>
             <tbody>${rows}</tbody>
           </table>
         `;
       } catch (err) {
-        els.statusText.textContent = "Status unavailable";
-        els.runs.innerHTML = `<div class="empty">Could not load <code>status.json</code> (${err.message}).</div>`;
+        statusText.textContent = "Status unavailable";
+        runsEl.innerHTML = `<div class="empty">Could not load <code>status.json</code> (${err.message}).</div>`;
       }
     }
-
-    // Initialize saved values & redirect URI display
-    els.repo.value = localStorage.getItem("gh_bridge_repo") || inferRepo();
-    els.pat.value = localStorage.getItem("gh_bridge_pat") || "";
-    els.googleClientId.value = localStorage.getItem("gh_bridge_google_client_id") || "";
-    if (window.location.protocol.startsWith("http")) {
-      els.redirectDisplay.textContent = currentRedirectUri();
-    }
-
-    // Detect OAuth ?code= callback
-    const params = new URLSearchParams(window.location.search);
-    const capturedCode = params.get("code");
-    if (capturedCode) {
-      els.oauthBanner.classList.add("show");
-      document.getElementById("btn-copy-code").addEventListener("click", async () => {
-        await navigator.clipboard.writeText(capturedCode);
-        els.oauthBannerMsg.className = "msg ok";
-        els.oauthBannerMsg.textContent = "Copied authorization code to clipboard.";
-      });
-      document.getElementById("btn-dispatch-google").addEventListener("click", async () => {
-        const ok = await dispatchWorkflow(
-          "auth-google.yml",
-          { auth_code: capturedCode, redirect_uri: currentRedirectUri() },
-          els.oauthBannerMsg
-        );
-        if (ok) {
-          window.history.replaceState({}, document.title, window.location.pathname);
-        }
-      });
-    }
-
-    document.getElementById("btn-save").addEventListener("click", () => {
-      localStorage.setItem("gh_bridge_repo", els.repo.value.trim());
-      localStorage.setItem("gh_bridge_pat", els.pat.value.trim());
-      localStorage.setItem("gh_bridge_google_client_id", els.googleClientId.value.trim());
-      els.msg.className = "msg ok";
-      els.msg.textContent = "Saved settings to this browser's localStorage.";
-    });
-
-    document.getElementById("btn-clear").addEventListener("click", () => {
-      localStorage.removeItem("gh_bridge_pat");
-      els.pat.value = "";
-      els.msg.className = "msg";
-      els.msg.textContent = "Cleared saved PAT from localStorage.";
-    });
-
-    document.getElementById("btn-google-oauth").addEventListener("click", () => {
-      const clientId = els.googleClientId.value.trim();
-      if (!clientId) {
-        els.googleAuthMsg.className = "msg err";
-        els.googleAuthMsg.textContent = "Enter your Google OAuth Web Client ID first.";
-        return;
-      }
-      localStorage.setItem("gh_bridge_google_client_id", clientId);
-      const authUrl = new URL("https://accounts.google.com/o/oauth2/v2/auth");
-      authUrl.searchParams.set("client_id", clientId);
-      authUrl.searchParams.set("redirect_uri", currentRedirectUri());
-      authUrl.searchParams.set("response_type", "code");
-      authUrl.searchParams.set("scope", GOOGLE_SCOPES);
-      authUrl.searchParams.set("access_type", "offline");
-      authUrl.searchParams.set("prompt", "consent");
-      window.location.href = authUrl.toString();
-    });
-
-    document.getElementById("btn-garmin-auth").addEventListener("click", async () => {
-      await dispatchWorkflow(
-        "auth-garmin.yml",
-        { mfa_code: els.garminMfa.value.trim() },
-        els.garminAuthMsg
-      );
-    });
-
-    els.btnTrigger.addEventListener("click", async () => {
-      const types = [];
-      if (document.getElementById("t-exercises").checked) types.push("exercises");
-      if (document.getElementById("t-body").checked) types.push("body");
-      if (document.getElementById("t-hydration").checked) types.push("hydration");
-      if (!types.length) {
-        els.msg.className = "msg err";
-        els.msg.textContent = "Select at least one data domain.";
-        return;
-      }
-      els.btnTrigger.disabled = true;
-      try {
-        await dispatchWorkflow(
-          "sync.yml",
-          {
-            days: String(els.days.value || 7),
-            types: types.join(","),
-            dry_run: els.dryRun.checked,
-          },
-          els.msg
-        );
-      } finally {
-        els.btnTrigger.disabled = false;
-      }
-    });
 
     loadStatus();
   </script>
