@@ -17,6 +17,7 @@ class SyncState:
             "last_sync_utc": None,
             "synced": {
                 "exercises": {},
+                "sleep": {},
                 "weight": {},
                 "hydration": {},
             },
@@ -30,7 +31,7 @@ class SyncState:
             loaded = json.load(fh)
         self._data["last_sync_utc"] = loaded.get("last_sync_utc")
         synced = loaded.get("synced", {})
-        for bucket in ("exercises", "weight", "hydration"):
+        for bucket in ("exercises", "sleep", "weight", "hydration"):
             self._data["synced"][bucket] = dict(synced.get(bucket, {}))
 
     def is_synced(self, bucket: str, record_id: str) -> bool:

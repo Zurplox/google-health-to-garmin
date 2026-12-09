@@ -87,7 +87,7 @@
 
     .kpi-grid {
       display: grid;
-      grid-template-columns: repeat(3, 1fr);
+      grid-template-columns: repeat(4, 1fr);
       gap: 12px;
       margin-bottom: 26px;
     }
@@ -183,7 +183,7 @@
       gap: 10px;
       align-items: center;
     }
-    input[type="text"], input[type="password"], input[type="number"] {
+    input[type="text"], input[type="email"], input[type="password"], input[type="number"] {
       padding: 10px 12px;
       border-radius: 9px;
       border: 1px solid var(--border);
@@ -321,8 +321,12 @@
 
     <section class="kpi-grid">
       <div class="kpi">
-        <div class="kpi-label">Exercises Synced</div>
+        <div class="kpi-label">Activities (HR+GPS)</div>
         <div class="kpi-val" id="kpi-exercises">—</div>
+      </div>
+      <div class="kpi">
+        <div class="kpi-label">Sleep Sessions</div>
+        <div class="kpi-val" id="kpi-sleep">—</div>
       </div>
       <div class="kpi">
         <div class="kpi-label">Body Entries</div>
@@ -361,12 +365,12 @@
         <div class="step-head">
           <div class="step-title-wrap">
             <div class="step-badge" id="badge-2">2</div>
-            <h2 class="step-title">Sign in to Google Health (2FA)</h2>
+            <h2 class="step-title">Sign in to Google Health (Choose Any Account + 2FA)</h2>
           </div>
           <span class="step-status" id="status-2">Ready</span>
         </div>
         <p class="step-desc">
-          Your Google OAuth Client ID is pre-configured. Click below to sign in with Google + 2FA directly—no Google password is ever stored.
+          Always opens Google's account picker so you can choose or switch accounts freely. Optionally type the exact Gmail address you want to pre-select.
         </p>
 
         <div id="google-callback-box" style="display:none; margin-bottom: 14px; padding: 14px; border-radius: 10px; background: var(--ok-soft); border: 1px solid rgba(52,211,153,0.35);">
@@ -380,19 +384,23 @@
           </div>
         </div>
 
+        <div class="row" style="margin-bottom: 10px;">
+          <input id="google-email-hint" type="email" placeholder="Optional: target Gmail (e.g. yourname@gmail.com)" />
+        </div>
         <div class="row">
-          <button id="btn-google-login" class="btn-primary">Sign in with Google Health →</button>
+          <button id="btn-google-login" class="btn-primary">Choose Account &amp; Sign in with Google →</button>
           <a class="btn btn-subtle" href="https://github.com/Zurplox/google-health-to-garmin/settings/secrets/actions" target="_blank" rel="noopener">Open GitHub Secrets ↗</a>
         </div>
         <div id="msg-2" class="msg"></div>
 
-        <details>
-          <summary>First-time Google Cloud check (click if you see redirect_uri_mismatch)</summary>
-          <p style="margin:8px 0 4px;">Make sure this exact URL is added under <strong>Authorized redirect URIs</strong> in <a href="https://console.cloud.google.com/apis/credentials" target="_blank" rel="noopener" style="color:var(--accent);">Google Cloud Console</a>, and that <code>GOOGLE_CLIENT_ID</code>, <code>GOOGLE_CLIENT_SECRET</code>, and <code>GH_ADMIN_PAT</code> are in GitHub Secrets:</p>
+        <details open>
+          <summary>Fix Error 400 (redirect_uri_mismatch) — 1-time Google Cloud check</summary>
+          <p style="margin:8px 0 4px;">In <a href="https://console.cloud.google.com/apis/credentials" target="_blank" rel="noopener" style="color:var(--accent);">Google Cloud Console → Credentials</a>, open your Web OAuth Client (<code>530230448642-...</code>) and add this <strong>exact</strong> URL (with trailing <code>/</code>) under <strong>Authorized redirect URIs</strong>, then click <strong>Save</strong>:</p>
           <div class="code-box">
             <span id="redirect-uri-text">https://zurplox.github.io/google-health-to-garmin/</span>
             <button class="btn-ghost" data-copy-target="redirect-uri-text">Copy</button>
           </div>
+          <p style="margin:8px 0 0;">Also make sure your chosen Gmail is added under <strong>OAuth consent screen → Audience → Test users</strong> (if your app is in Testing mode).</p>
         </details>
       </section>
 
@@ -432,7 +440,10 @@
         </p>
 
         <div class="check-group">
-          <label><input type="checkbox" id="t-exercises" checked /> Exercises (TCX)</label>
+          <label><input type="checkbox" id="t-exercises" checked /> Activities (TCX)</label>
+          <label><input type="checkbox" id="t-hr" checked /> Heart Rate</label>
+          <label><input type="checkbox" id="t-sleep" checked /> Sleep</label>
+          <label><input type="checkbox" id="t-steps" checked /> Steps (CSV Export)</label>
           <label><input type="checkbox" id="t-body" checked /> Weight &amp; Body Fat</label>
           <label><input type="checkbox" id="t-hydration" checked /> Hydration</label>
           <label style="margin-left:auto;">
@@ -463,6 +474,7 @@
 
   <script>
     const REPO = "Zurplox/google-health-to-garmin";
+    const CANONICAL_REDIRECT_URI = "https://zurplox.github.io/google-health-to-garmin/";
     const GOOGLE_CLIENT_ID = "530230448642-0kknnj6fgbc3vfmaa8u7io8s3rb38kpd.apps.googleusercontent.com";
     const GOOGLE_SCOPES = [
       "https://www.googleapis.com/auth/googlehealth.activity_and_fitness.readonly",
@@ -473,16 +485,10 @@
     ].join(" ");
 
     const patInput = document.getElementById("pat");
+    const emailHintInput = document.getElementById("google-email-hint");
     const msg1 = document.getElementById("msg-1");
     const msg2 = document.getElementById("msg-2");
     const msg4 = document.getElementById("msg-4");
-
-    function redirectUri() {
-      if (window.location.protocol.startsWith("http")) {
-        return `${window.location.origin}${window.location.pathname}`;
-      }
-      return "https://zurplox.github.io/google-health-to-garmin/";
-    }
 
     function fmtTime(iso) {
       if (!iso) return "Never";
@@ -596,16 +602,22 @@
       msg1.textContent = "Token cleared from this browser.";
     });
 
-    // Step 2: Google Health direct OAuth login + callback capture
-    document.getElementById("redirect-uri-text").textContent = redirectUri();
+    // Step 2: Google Health direct OAuth login with forced account selector
+    emailHintInput.value = localStorage.getItem("gh_bridge_google_email") || "";
     document.getElementById("btn-google-login").addEventListener("click", () => {
+      const emailHint = emailHintInput.value.trim();
+      localStorage.setItem("gh_bridge_google_email", emailHint);
+
       const url = new URL("https://accounts.google.com/o/oauth2/v2/auth");
       url.searchParams.set("client_id", GOOGLE_CLIENT_ID);
-      url.searchParams.set("redirect_uri", redirectUri());
+      url.searchParams.set("redirect_uri", CANONICAL_REDIRECT_URI);
       url.searchParams.set("response_type", "code");
       url.searchParams.set("scope", GOOGLE_SCOPES);
       url.searchParams.set("access_type", "offline");
-      url.searchParams.set("prompt", "consent");
+      url.searchParams.set("prompt", "select_account consent");
+      if (emailHint) {
+        url.searchParams.set("login_hint", emailHint);
+      }
       window.location.href = url.toString();
     });
 
@@ -626,7 +638,7 @@
       document.getElementById("btn-save-google").addEventListener("click", async () => {
         const ok = await dispatchWorkflow(
           "auth-google.yml",
-          { auth_code: capturedCode, redirect_uri: redirectUri() },
+          { auth_code: capturedCode, redirect_uri: CANONICAL_REDIRECT_URI },
           msg2
         );
         if (ok) {
@@ -643,6 +655,9 @@
     function selectedTypes() {
       const out = [];
       if (document.getElementById("t-exercises").checked) out.push("exercises");
+      if (document.getElementById("t-hr").checked) out.push("heart_rate");
+      if (document.getElementById("t-sleep").checked) out.push("sleep");
+      if (document.getElementById("t-steps").checked) out.push("steps");
       if (document.getElementById("t-body").checked) out.push("body");
       if (document.getElementById("t-hydration").checked) out.push("hydration");
       return out;
@@ -680,6 +695,7 @@
         const data = await res.json();
 
         document.getElementById("kpi-exercises").textContent = data.totals?.exercises ?? 0;
+        document.getElementById("kpi-sleep").textContent = data.totals?.sleep ?? 0;
         document.getElementById("kpi-body").textContent = data.totals?.body ?? 0;
         document.getElementById("kpi-hydration").textContent = data.totals?.hydration ?? 0;
         document.getElementById("last-sync-label").textContent = `Last sync: ${fmtTime(data.last_sync_utc)}`;

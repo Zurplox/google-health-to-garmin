@@ -48,6 +48,20 @@ class HydrationRecord:
     volume_ml: float
 
 
+@dataclass
+class SleepRecord:
+    record_id: str
+    start_time: datetime
+    end_time: datetime
+    duration_minutes: float
+
+
+@dataclass
+class HeartRateSample:
+    timestamp: datetime
+    bpm: int
+
+
 def _parse_iso_utc(value: str) -> datetime:
     dt = datetime.fromisoformat(value.replace("Z", "+00:00"))
     if dt.tzinfo is None:
@@ -69,8 +83,11 @@ def _map_tcx_sport(exercise_type: str) -> str:
     return "Other"
 
 
-def build_fallback_tcx(record: ExerciseRecord) -> bytes:
-    """Generate a standards-compliant TCX file when Google Health has no GPS TCX export."""
+def build_fallback_tcx(
+    record: ExerciseRecord,
+    hr_samples: list[HeartRateSample] | None = None,
+) -> bytes:
+    """Generate a standards-compliant TCX file (with intraday HR trackpoints when available)."""
     ns = "http://www.garmin.com/xmlschemas/TrainingCenterDatabase/v2"
     ET.register_namespace("", ns)
 
@@ -89,21 +106,44 @@ def build_fallback_tcx(record: ExerciseRecord) -> bytes:
     ET.SubElement(lap, f"{{{ns}}}DistanceMeters").text = f"{record.distance_meters or 0.0:.2f}"
     ET.SubElement(lap, f"{{{ns}}}Calories").text = str(int(round(record.calories_kcal or 0)))
 
-    if record.average_hr:
+    avg_hr = record.average_hr
+    max_hr: int | None = None
+    if hr_samples:
+        bpms = [s.bpm for s in hr_samples if s.bpm > 0]
+        if bpms:
+            avg_hr = avg_hr or int(round(sum(bpms) / len(bpms)))
+            max_hr = max(bpms)
+
+    if avg_hr:
         avg_hr_el = ET.SubElement(lap, f"{{{ns}}}AverageHeartRateBpm")
-        ET.SubElement(avg_hr_el, f"{{{ns}}}Value").text = str(record.average_hr)
+        ET.SubElement(avg_hr_el, f"{{{ns}}}Value").text = str(avg_hr)
+    if max_hr:
+        max_hr_el = ET.SubElement(lap, f"{{{ns}}}MaximumHeartRateBpm")
+        ET.SubElement(max_hr_el, f"{{{ns}}}Value").text = str(max_hr)
 
     ET.SubElement(lap, f"{{{ns}}}Intensity").text = "Active"
     ET.SubElement(lap, f"{{{ns}}}TriggerMethod").text = "Manual"
 
     track = ET.SubElement(lap, f"{{{ns}}}Track")
-    for ts, dist in ((start_iso, 0.0), (end_iso, record.distance_meters or 0.0)):
-        tp = ET.SubElement(track, f"{{{ns}}}Trackpoint")
-        ET.SubElement(tp, f"{{{ns}}}Time").text = ts
-        ET.SubElement(tp, f"{{{ns}}}DistanceMeters").text = f"{dist:.2f}"
-        if record.average_hr:
+    if hr_samples:
+        total_dur = max(record.duration_seconds, 1.0)
+        total_dist = record.distance_meters or 0.0
+        for sample in sorted(hr_samples, key=lambda s: s.timestamp):
+            elapsed = max(0.0, (sample.timestamp - record.start_time).total_seconds())
+            frac = min(1.0, elapsed / total_dur)
+            tp = ET.SubElement(track, f"{{{ns}}}Trackpoint")
+            ET.SubElement(tp, f"{{{ns}}}Time").text = sample.timestamp.strftime("%Y-%m-%dT%H:%M:%SZ")
+            ET.SubElement(tp, f"{{{ns}}}DistanceMeters").text = f"{total_dist * frac:.2f}"
             hr_el = ET.SubElement(tp, f"{{{ns}}}HeartRateBpm")
-            ET.SubElement(hr_el, f"{{{ns}}}Value").text = str(record.average_hr)
+            ET.SubElement(hr_el, f"{{{ns}}}Value").text = str(sample.bpm)
+    else:
+        for ts, dist in ((start_iso, 0.0), (end_iso, record.distance_meters or 0.0)):
+            tp = ET.SubElement(track, f"{{{ns}}}Trackpoint")
+            ET.SubElement(tp, f"{{{ns}}}Time").text = ts
+            ET.SubElement(tp, f"{{{ns}}}DistanceMeters").text = f"{dist:.2f}"
+            if avg_hr:
+                hr_el = ET.SubElement(tp, f"{{{ns}}}HeartRateBpm")
+                ET.SubElement(hr_el, f"{{{ns}}}Value").text = str(avg_hr)
 
     ET.SubElement(activity, f"{{{ns}}}Notes").text = (
         f"Synced from Google Health ({record.exercise_type}, id={record.record_id})"
@@ -129,7 +169,7 @@ class GoogleHealthClient:
         if not self.token_path.exists():
             raise FileNotFoundError(
                 f"Google Health token file not found at {self.token_path}. "
-                "Run `python scripts/auth_google.py` first."
+                "Run `python scripts/auth_google.py` or bootstrap from GitHub Pages first."
             )
         creds = Credentials.from_authorized_user_file(
             str(self.token_path), scopes=GOOGLE_HEALTH_SCOPES
@@ -140,8 +180,7 @@ class GoogleHealthClient:
                 self.token_path.write_text(creds.to_json(), encoding="utf-8")
             else:
                 raise RuntimeError(
-                    "Google Health credentials are invalid and cannot be refreshed. "
-                    "Re-run `python scripts/auth_google.py`."
+                    "Google Health credentials are invalid and cannot be refreshed."
                 )
         return creds
 
@@ -231,8 +270,33 @@ class GoogleHealthClient:
             )
         return records
 
-    def export_exercise_tcx(self, record: ExerciseRecord) -> bytes:
-        """Download native TCX via :exportExerciseTcx?alt=media, falling back to synthesized TCX."""
+    def list_heart_rate_samples(
+        self, start_utc: datetime, end_utc: datetime
+    ) -> list[HeartRateSample]:
+        """Fetch intraday heart-rate samples between start_utc and end_utc."""
+        s = start_utc.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+        e = end_utc.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+        points = self.list_data_points(
+            data_type="heart-rate",
+            filter_expr=(
+                f'heart_rate.sample_time.physical_time >= "{s}" '
+                f'AND heart_rate.sample_time.physical_time < "{e}"'
+            ),
+            page_size=1440,
+        )
+        samples: list[HeartRateSample] = []
+        for dp in points:
+            hr = dp.get("heartRate") or {}
+            ts_raw = (hr.get("sampleTime") or {}).get("physicalTime")
+            bpm = hr.get("beatsPerMinute")
+            if ts_raw and bpm is not None:
+                samples.append(HeartRateSample(timestamp=_parse_iso_utc(ts_raw), bpm=int(round(bpm))))
+        return samples
+
+    def export_exercise_tcx(
+        self, record: ExerciseRecord, include_heart_rate: bool = True
+    ) -> bytes:
+        """Download native TCX via :exportExerciseTcx?alt=media, falling back to HR-enriched TCX."""
         url = (
             f"{GOOGLE_HEALTH_API_BASE}/users/me/dataTypes/exercise/"
             f"dataPoints/{record.record_id}:exportExerciseTcx"
@@ -252,7 +316,42 @@ class GoogleHealthClient:
             record.record_id,
             resp.status_code,
         )
-        return build_fallback_tcx(record)
+        hr_samples: list[HeartRateSample] = []
+        if include_heart_rate:
+            try:
+                hr_samples = self.list_heart_rate_samples(record.start_time, record.end_time)
+            except Exception as exc:
+                logger.warning("Could not enrich fallback TCX with HR samples: %s", exc)
+        return build_fallback_tcx(record, hr_samples=hr_samples)
+
+    def list_sleep_sessions(self, since_utc: datetime) -> list[SleepRecord]:
+        """Fetch sleep sessions since `since_utc` (pageSize capped at 25 by API)."""
+        since_str = since_utc.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+        points = self.list_data_points(
+            data_type="sleep",
+            filter_expr=f'sleep.interval.start_time >= "{since_str}"',
+            page_size=25,
+        )
+        records: list[SleepRecord] = []
+        for dp in points:
+            sl = dp.get("sleep") or {}
+            interval = sl.get("interval") or {}
+            start_raw = interval.get("startTime")
+            end_raw = interval.get("endTime")
+            if not start_raw or not end_raw:
+                continue
+            start_dt = _parse_iso_utc(start_raw)
+            end_dt = _parse_iso_utc(end_raw)
+            dur_min = max((end_dt - start_dt).total_seconds() / 60.0, 1.0)
+            records.append(
+                SleepRecord(
+                    record_id=_extract_id(dp.get("name", "")),
+                    start_time=start_dt,
+                    end_time=end_dt,
+                    duration_minutes=round(dur_min, 1),
+                )
+            )
+        return records
 
     def list_body_measurements(self, since_utc: datetime) -> list[WeightRecord]:
         """Fetch weight points and pair nearby body-fat % readings within 15 minutes."""
@@ -262,7 +361,6 @@ class GoogleHealthClient:
             filter_expr=f'weight.sample_time.physical_time >= "{since_str}"',
         )
 
-        # Fetch body-fat samples (best-effort if scope wasn't granted or no data exists).
         fat_samples: list[tuple[datetime, float]] = []
         try:
             fat_points = self.list_data_points(
@@ -289,7 +387,7 @@ class GoogleHealthClient:
             weight_kg = round(float(grams) / 1000.0, 3)
 
             matched_fat: float | None = None
-            best_delta = 900.0  # 15 minutes
+            best_delta = 900.0
             for fat_ts, pct in fat_samples:
                 delta = abs((fat_ts - ts).total_seconds())
                 if delta <= best_delta:
@@ -331,7 +429,7 @@ class GoogleHealthClient:
         return records
 
     def daily_steps_rollup(self, start_date: str, end_date: str) -> list[dict[str, Any]]:
-        """Fetch daily step totals via dailyRollUp for optional CSV export."""
+        """Fetch daily step totals via dailyRollUp for Garmin Fitbit-CSV export."""
         url = f"{GOOGLE_HEALTH_API_BASE}/users/me/dataTypes/steps/dataPoints:dailyRollUp"
         body = {
             "range": {

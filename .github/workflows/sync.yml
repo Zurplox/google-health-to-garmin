@@ -11,9 +11,9 @@ on:
         required: false
         default: "7"
       types:
-        description: "Comma-separated domains: exercises,body,hydration"
+        description: "Comma-separated domains: exercises,heart_rate,sleep,steps,body,hydration"
         required: false
-        default: "exercises,body,hydration"
+        default: "exercises,heart_rate,sleep,steps,body,hydration"
       dry_run:
         description: "Preview planned uploads without writing to Garmin Connect"
         type: boolean
@@ -51,12 +51,21 @@ jobs:
           GARMIN_TOKENS_B64: ${{ secrets.GARMIN_TOKENS_B64 }}
         run: |
           DAYS="${{ github.event.inputs.days || '7' }}"
-          TYPES="${{ github.event.inputs.types || 'exercises,body,hydration' }}"
+          TYPES="${{ github.event.inputs.types || 'exercises,heart_rate,sleep,steps,body,hydration' }}"
           FLAGS="--days ${DAYS} --types ${TYPES}"
           if [ "${{ github.event.inputs.dry_run }}" = "true" ]; then
             FLAGS="${FLAGS} --dry-run"
           fi
           python -m bridge.sync ${FLAGS}
+
+      - name: Upload Garmin Fitbit-format Steps CSV artifact
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: garmin-steps-csv
+          path: exports/*.csv
+          if-no-files-found: ignore
+          retention-days: 30
 
       - name: Commit updated sync state and Pages telemetry
         id: commit

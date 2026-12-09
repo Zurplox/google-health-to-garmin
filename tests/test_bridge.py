@@ -178,7 +178,7 @@ class TestBridge(unittest.TestCase):
         self.assertNotIn("71.2", raw_status)
         self.assertNotIn("15.8", raw_status)
         parsed = json.loads(raw_status)
-        self.assertEqual(parsed["totals"], {"exercises": 1, "body": 1, "hydration": 1})
+        self.assertEqual(parsed["totals"], {"exercises": 1, "sleep": 0, "body": 1, "hydration": 1, "steps_days": 0})
         self.assertEqual(len(parsed["recent_runs"]), 1)
 
         # Reload state from disk and re-run: everything should be skipped.

@@ -3,8 +3,10 @@
   "last_status": "awaiting_first_sync",
   "totals": {
     "exercises": 0,
+    "sleep": 0,
     "body": 0,
-    "hydration": 0
+    "hydration": 0,
+    "steps_days": 0
   },
   "recent_runs": []
 }

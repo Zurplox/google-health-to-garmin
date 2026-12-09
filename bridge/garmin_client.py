@@ -8,7 +8,7 @@ from pathlib import Path
 
 from garminconnect import Garmin
 
-from bridge.google_health import ExerciseRecord, HydrationRecord, WeightRecord
+from bridge.google_health import ExerciseRecord, HydrationRecord, SleepRecord, WeightRecord
 
 logger = logging.getLogger(__name__)
 
@@ -47,7 +47,7 @@ class GarminBridgeClient:
         if not self.email or not self.password:
             raise RuntimeError(
                 f"No cached Garmin tokens at {token_file} and GARMIN_EMAIL/GARMIN_PASSWORD not set. "
-                "Run `python scripts/auth_garmin.py` once from your local machine."
+                "Run `python scripts/auth_garmin.py` once to generate GARMIN_TOKENS_B64."
             )
 
         self.token_dir.mkdir(parents=True, exist_ok=True)
@@ -57,7 +57,7 @@ class GarminBridgeClient:
         logger.info("Authenticated with Garmin Connect and saved tokens to %s.", self.token_dir)
 
     def upload_exercise_tcx(self, record: ExerciseRecord, tcx_bytes: bytes) -> str:
-        """Upload a TCX activity file to Garmin Connect."""
+        """Upload a TCX activity file (with GPS & HR when present) to Garmin Connect."""
         if self.dry_run:
             logger.info(
                 "[dry-run] Would upload exercise %s (%s, %s, %.0fs)",
@@ -128,3 +128,28 @@ class GarminBridgeClient:
             cdate=cdate,
         )
         return "uploaded"
+
+    def upload_sleep(self, record: SleepRecord) -> str:
+        """Sync sleep window to Garmin Connect via set_sleep_window (or nap for short sessions)."""
+        cdate = record.end_time.strftime("%Y-%m-%d")
+        if self.dry_run:
+            logger.info(
+                "[dry-run] Would sync sleep %s (%s -> %s, %.0f min)",
+                record.record_id,
+                record.start_time.isoformat(),
+                record.end_time.isoformat(),
+                record.duration_minutes,
+            )
+            return "dry-run"
+
+        assert self._client is not None, "Call connect() before uploading."
+        if record.duration_minutes < 180 and hasattr(self._client, "add_nap"):
+            self._client.add_nap(record.start_time, record.end_time)
+            return "nap_uploaded"
+
+        if hasattr(self._client, "set_sleep_window"):
+            self._client.set_sleep_window(cdate, record.start_time, record.end_time)
+            return "sleep_window_updated"
+
+        logger.warning("Installed garminconnect version does not expose set_sleep_window.")
+        return "unsupported"

@@ -22,6 +22,8 @@ logging.basicConfig(
 )
 logger = logging.getLogger("bridge.sync")
 
+ALL_TYPES = "exercises,heart_rate,sleep,steps,body,hydration"
+
 
 @dataclass
 class SyncSummary:
@@ -31,6 +33,9 @@ class SyncSummary:
     weights_skipped: int = 0
     hydration_synced: int = 0
     hydration_skipped: int = 0
+    sleep_synced: int = 0
+    sleep_skipped: int = 0
+    steps_days_exported: int = 0
     errors: int = 0
 
 
@@ -58,11 +63,14 @@ def write_public_status(
         "lookback_days": lookback_days,
         "synced": {
             "exercises": summary.exercises_synced,
+            "sleep": summary.sleep_synced,
+            "steps_days": summary.steps_days_exported,
             "body": summary.weights_synced,
             "hydration": summary.hydration_synced,
         },
         "skipped": {
             "exercises": summary.exercises_skipped,
+            "sleep": summary.sleep_skipped,
             "body": summary.weights_skipped,
             "hydration": summary.hydration_skipped,
         },
@@ -76,8 +84,10 @@ def write_public_status(
         "last_status": run_entry["status"],
         "totals": {
             "exercises": len(synced_buckets.get("exercises", {})),
+            "sleep": len(synced_buckets.get("sleep", {})),
             "body": len(synced_buckets.get("weight", {})),
             "hydration": len(synced_buckets.get("hydration", {})),
+            "steps_days": summary.steps_days_exported,
         },
         "recent_runs": history,
     }
@@ -89,7 +99,7 @@ def export_fitbit_style_csv(
     gh_client: GoogleHealthClient,
     since_utc: datetime,
     export_dir: Path,
-) -> Path:
+) -> tuple[Path, int]:
     """Export daily steps rollup into a Fitbit-format CSV for Garmin Connect Web Import."""
     start_date = since_utc.strftime("%Y-%m-%d")
     end_date = datetime.now(timezone.utc).strftime("%Y-%m-%d")
@@ -97,6 +107,7 @@ def export_fitbit_style_csv(
 
     export_dir.mkdir(parents=True, exist_ok=True)
     out_path = export_dir / f"garmin_steps_import_{start_date}_to_{end_date}.csv"
+    rows_written = 0
     with out_path.open("w", newline="", encoding="utf-8") as fh:
         writer = csv.writer(fh)
         writer.writerow(["Activities"])
@@ -108,9 +119,10 @@ def export_fitbit_style_csv(
             date_str = f"{start['year']:04d}-{start['month']:02d}-{start['day']:02d}"
             steps_val = (item.get("steps") or {}).get("countSum", 0)
             writer.writerow([date_str, int(steps_val)])
+            rows_written += 1
 
-    logger.info("Exported daily steps CSV for Garmin Connect Web Import: %s", out_path)
-    return out_path
+    logger.info("Exported %d days of steps to Fitbit-format CSV: %s", rows_written, out_path)
+    return out_path, rows_written
 
 
 def run_sync(
@@ -122,9 +134,11 @@ def run_sync(
     dry_run: bool = False,
     status_path: Path | None = None,
     lookback_days: int | None = None,
+    export_dir: Path | None = None,
 ) -> SyncSummary:
     summary = SyncSummary()
     garmin_client.connect()
+    include_hr = "heart_rate" in enabled_types
 
     if "exercises" in enabled_types:
         exercises = gh_client.list_exercises(since_utc)
@@ -134,7 +148,7 @@ def run_sync(
                 summary.exercises_skipped += 1
                 continue
             try:
-                tcx_bytes = gh_client.export_exercise_tcx(ex)
+                tcx_bytes = gh_client.export_exercise_tcx(ex, include_heart_rate=include_hr)
                 status = garmin_client.upload_exercise_tcx(ex, tcx_bytes)
                 if not dry_run:
                     state.mark_synced(
@@ -147,6 +161,22 @@ def run_sync(
                 logger.error("Failed to sync exercise %s: %s", ex.record_id, exc)
                 summary.errors += 1
 
+    if "sleep" in enabled_types:
+        sleeps = gh_client.list_sleep_sessions(since_utc)
+        logger.info("Found %d Google Health sleep sessions since %s.", len(sleeps), since_utc.date())
+        for rec in sleeps:
+            if state.is_synced("sleep", rec.record_id):
+                summary.sleep_skipped += 1
+                continue
+            try:
+                status = garmin_client.upload_sleep(rec)
+                if not dry_run:
+                    state.mark_synced("sleep", rec.record_id, {"status": status})
+                summary.sleep_synced += 1
+            except Exception as exc:
+                logger.warning("Sleep sync skipped/failed for %s: %s", rec.record_id, exc)
+                summary.errors += 1
+
     if "body" in enabled_types:
         weights = gh_client.list_body_measurements(since_utc)
         logger.info("Found %d Google Health weight entries since %s.", len(weights), since_utc.date())
@@ -157,11 +187,7 @@ def run_sync(
             try:
                 status = garmin_client.upload_weight(rec)
                 if not dry_run:
-                    state.mark_synced(
-                        "weight",
-                        rec.record_id,
-                        {"status": status},
-                    )
+                    state.mark_synced("weight", rec.record_id, {"status": status})
                 summary.weights_synced += 1
             except Exception as exc:
                 logger.error("Failed to sync weight %s: %s", rec.record_id, exc)
@@ -177,15 +203,19 @@ def run_sync(
             try:
                 status = garmin_client.upload_hydration(rec)
                 if not dry_run:
-                    state.mark_synced(
-                        "hydration",
-                        rec.record_id,
-                        {"status": status},
-                    )
+                    state.mark_synced("hydration", rec.record_id, {"status": status})
                 summary.hydration_synced += 1
             except Exception as exc:
                 logger.error("Failed to sync hydration %s: %s", rec.record_id, exc)
                 summary.errors += 1
+
+    if "steps" in enabled_types and export_dir is not None:
+        try:
+            _, count = export_fitbit_style_csv(gh_client, since_utc, export_dir)
+            summary.steps_days_exported = count
+        except Exception as exc:
+            logger.error("Failed to export daily steps CSV: %s", exc)
+            summary.errors += 1
 
     if not dry_run:
         state.touch_last_sync()
@@ -198,7 +228,7 @@ def run_sync(
 
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(
-        description="Sync Google Health API v4 data (workouts, weight/body fat, hydration) to Garmin Connect."
+        description="Sync Google Health API v4 data (activities, heart rate, sleep, steps, body, hydration) to Garmin Connect."
     )
     parser.add_argument(
         "--days",
@@ -215,8 +245,8 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument(
         "--types",
         type=str,
-        default="exercises,body,hydration",
-        help="Comma-separated data domains to sync: exercises,body,hydration.",
+        default=ALL_TYPES,
+        help=f"Comma-separated data domains to sync (default: {ALL_TYPES}).",
     )
     parser.add_argument(
         "--dry-run",
@@ -226,7 +256,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument(
         "--export-csv",
         action="store_true",
-        help="Also export daily steps rollup to a CSV for manual Garmin Connect Web import.",
+        help="Force daily steps CSV export even if 'steps' is omitted from --types.",
     )
     parser.add_argument(
         "--status-path",
@@ -249,6 +279,9 @@ def main(argv: list[str] | None = None) -> int:
         lookback_days = args.days
 
     enabled_types = {t.strip().lower() for t in args.types.split(",") if t.strip()}
+    if args.export_csv:
+        enabled_types.add("steps")
+
     gh_client = GoogleHealthClient(token_path=cfg.google_token_path)
     garmin_client = GarminBridgeClient(
         token_dir=cfg.garmin_token_dir,
@@ -268,19 +301,20 @@ def main(argv: list[str] | None = None) -> int:
         dry_run=args.dry_run,
         status_path=Path(args.status_path) if args.status_path else None,
         lookback_days=lookback_days,
+        export_dir=cfg.export_dir,
     )
 
-    if args.export_csv:
-        export_fitbit_style_csv(gh_client, since_utc, cfg.export_dir)
-
     logger.info(
-        "Sync complete | exercises=%d (skipped %d) | weights=%d (skipped %d) | hydration=%d (skipped %d) | errors=%d",
+        "Sync complete | exercises=%d (skipped %d) | sleep=%d (skipped %d) | weights=%d (skipped %d) | hydration=%d (skipped %d) | steps_csv_days=%d | errors=%d",
         summary.exercises_synced,
         summary.exercises_skipped,
+        summary.sleep_synced,
+        summary.sleep_skipped,
         summary.weights_synced,
         summary.weights_skipped,
         summary.hydration_synced,
         summary.hydration_skipped,
+        summary.steps_days_exported,
         summary.errors,
     )
     return 1 if summary.errors else 0
