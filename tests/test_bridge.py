@@ -232,6 +232,42 @@ class TestBridge(unittest.TestCase):
                 client.list_data_points(data_type="exercise")
         self.assertTrue(any("Invalid filter" in line for line in logs.output))
 
+    @patch("bridge.google_health.Credentials.from_authorized_user_file")
+    def test_exercise_parses_string_numbers(self, mock_creds_loader: MagicMock) -> None:
+        creds = MagicMock(valid=True, expired=False, token="tok")
+        mock_creds_loader.return_value = creds
+
+        session = MagicMock()
+        session.get.return_value = FakeResponse(
+            {
+                "dataPoints": [
+                    {
+                        "name": "users/me/dataTypes/exercise/dataPoints/ex-99",
+                        "exercise": {
+                            "exerciseType": "RUNNING",
+                            "interval": {
+                                "startTime": "2026-12-08T06:00:00Z",
+                                "endTime": "2026-12-08T06:30:00Z",
+                            },
+                            "metricsSummary": {
+                                "caloriesKcal": "340",
+                                "distanceMillimeters": "5000",
+                                # Google returns this as a string; round() on str raises TypeError.
+                                "averageHeartRateBeatsPerMinute": "152",
+                            },
+                        },
+                    }
+                ]
+            }
+        )
+
+        client = GoogleHealthClient(self.token_path, session=session)
+        exercises = client.list_exercises(datetime(2026, 12, 1, tzinfo=timezone.utc))
+
+        self.assertEqual(len(exercises), 1)
+        self.assertEqual(exercises[0].average_hr, 152)
+        self.assertAlmostEqual(exercises[0].calories_kcal, 340.0)
+
     def test_fallback_tcx_contains_valid_xml(self) -> None:
         rec = ExerciseRecord(
             record_id="ex-55",
