@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import csv
 import json
 import tempfile
 import unittest
@@ -17,14 +18,16 @@ from bridge.google_health import (
     build_fallback_tcx,
 )
 from bridge.state import SyncState
-from bridge.sync import run_sync
+from bridge.sync import export_fitbit_style_csv, run_sync
 
 
 class FakeResponse:
-    def __init__(self, payload: dict | None = None, content: bytes = b"", status_code: int = 200):
+    def __init__(self, payload: dict | None = None, content: bytes = b"", status_code: int = 200, text: str = ""):
         self._payload = payload or {}
         self.content = content
         self.status_code = status_code
+        self.ok = status_code < 400
+        self.text = text or json.dumps(self._payload)
 
     def raise_for_status(self) -> None:
         if self.status_code >= 400:
@@ -88,6 +91,19 @@ class TestBridge(unittest.TestCase):
                     ]
                 }
             ),
+            FakeResponse(
+                {
+                    "dataPoints": [
+                        {
+                            "name": "users/me/dataTypes/bmi/dataPoints/bmi-101",
+                            "bmi": {
+                                "sampleTime": {"physicalTime": "2026-12-08T07:05:00Z"},
+                                "value": 24.1,
+                            },
+                        }
+                    ]
+                }
+            ),
         ]
 
         client = GoogleHealthClient(self.token_path, session=session)
@@ -97,6 +113,124 @@ class TestBridge(unittest.TestCase):
         self.assertEqual(weights[0].record_id, "w-101")
         self.assertAlmostEqual(weights[0].weight_kg, 72.45)
         self.assertAlmostEqual(weights[0].body_fat_pct, 16.4)
+        self.assertAlmostEqual(weights[0].bmi, 24.1)
+
+    @patch("bridge.google_health.Credentials.from_authorized_user_file")
+    def test_bmi_pairing_uses_10_minute_window(self, mock_creds_loader: MagicMock) -> None:
+        creds = MagicMock(valid=True, expired=False, token="tok")
+        mock_creds_loader.return_value = creds
+
+        session = MagicMock()
+        session.get.side_effect = [
+            FakeResponse(
+                {
+                    "dataPoints": [
+                        {
+                            "name": "users/me/dataTypes/weight/dataPoints/w-201",
+                            "weight": {
+                                "sampleTime": {"physicalTime": "2026-12-08T07:00:00Z"},
+                                "weightGrams": 72450,
+                            },
+                        }
+                    ]
+                }
+            ),
+            FakeResponse({"dataPoints": []}),
+            FakeResponse(
+                {
+                    "dataPoints": [
+                        {
+                            "name": "users/me/dataTypes/bmi/dataPoints/bmi-201",
+                            "bmi": {
+                                "sampleTime": {"physicalTime": "2026-12-08T07:11:00Z"},
+                                "value": 24.1,
+                            },
+                        }
+                    ]
+                }
+            ),
+        ]
+
+        client = GoogleHealthClient(self.token_path, session=session)
+        weights = client.list_body_measurements(datetime(2026, 12, 1, tzinfo=timezone.utc))
+
+        self.assertEqual(len(weights), 1)
+        # 11 minutes away: outside the 10-minute BMI pairing window.
+        self.assertIsNone(weights[0].bmi)
+
+    def test_fitbit_csv_includes_calories_steps_distance_floors(self) -> None:
+        def _rollup(data_type: str, start_date: str, end_date: str) -> list[dict]:
+            payloads = {
+                "steps": [
+                    {"startDate": {"year": 2026, "month": 12, "day": 8}, "steps": {"countSum": 8432}},
+                    {"startDate": {"year": 2026, "month": 12, "day": 9}, "steps": {"countSum": 10200}},
+                ],
+                "total-calories": [
+                    {"startDate": {"year": 2026, "month": 12, "day": 8}, "totalCalories": {"energyKcalSum": 2150}},
+                    {"startDate": {"year": 2026, "month": 12, "day": 9}, "totalCalories": {"energyKcalSum": 2400}},
+                ],
+                "distance": [
+                    {"startDate": {"year": 2026, "month": 12, "day": 8}, "distance": {"distanceMillimetersSum": 6500000}},
+                    {"startDate": {"year": 2026, "month": 12, "day": 9}, "distance": {"distanceMillimetersSum": 8200000}},
+                ],
+                "floors": [
+                    {"startDate": {"year": 2026, "month": 12, "day": 8}, "floors": {"countSum": 12}},
+                    {"startDate": {"year": 2026, "month": 12, "day": 9}, "floors": {"countSum": 8}},
+                ],
+            }
+            return payloads[data_type]
+
+        gh = MagicMock()
+        gh.daily_rollup.side_effect = _rollup
+
+        out_path, count = export_fitbit_style_csv(
+            gh, datetime(2026, 12, 8, tzinfo=timezone.utc), self.root / "exports"
+        )
+        self.assertEqual(count, 2)
+        with out_path.open(encoding="utf-8") as fh:
+            rows = list(csv.reader(fh))
+        self.assertEqual(rows[0], ["Activities"])
+        self.assertEqual(rows[1], ["Date", "Calories Burned", "Steps", "Distance", "Floors"])
+        self.assertEqual(rows[2], ["2026-12-08", "2150", "8432", "6.5", "12"])
+        self.assertEqual(rows[3], ["2026-12-09", "2400", "10200", "8.2", "8"])
+
+    @patch("bridge.google_health.Credentials.from_authorized_user_file")
+    def test_exercise_and_sleep_filters_use_api_v4_fields(self, mock_creds_loader: MagicMock) -> None:
+        creds = MagicMock(valid=True, expired=False, token="tok")
+        mock_creds_loader.return_value = creds
+
+        session = MagicMock()
+        session.get.side_effect = [
+            FakeResponse({"dataPoints": []}),
+            FakeResponse({"dataPoints": []}),
+        ]
+
+        client = GoogleHealthClient(self.token_path, session=session)
+        since = datetime(2026, 12, 1, 10, 30, 0, tzinfo=timezone.utc)
+        client.list_exercises(since)
+        client.list_sleep_sessions(since)
+
+        exercise_filter = session.get.call_args_list[0].kwargs["params"]["filter"]
+        sleep_filter = session.get.call_args_list[1].kwargs["params"]["filter"]
+        # Date-only civil_start_time, no Z suffix (HTTP 400 with start_time before).
+        self.assertEqual(exercise_filter, 'exercise.interval.civil_start_time >= "2026-12-01"')
+        self.assertEqual(sleep_filter, 'sleep.interval.end_time >= "2026-12-01T10:30:00Z"')
+
+    @patch("bridge.google_health.Credentials.from_authorized_user_file")
+    def test_list_data_points_logs_api_error_body(self, mock_creds_loader: MagicMock) -> None:
+        creds = MagicMock(valid=True, expired=False, token="tok")
+        mock_creds_loader.return_value = creds
+
+        session = MagicMock()
+        session.get.return_value = FakeResponse(
+            {"error": {"message": "Invalid filter"}}, status_code=400, text="Invalid filter"
+        )
+
+        client = GoogleHealthClient(self.token_path, session=session)
+        with self.assertLogs("bridge.google_health", level="ERROR") as logs:
+            with self.assertRaises(RuntimeError):
+                client.list_data_points(data_type="exercise")
+        self.assertTrue(any("Invalid filter" in line for line in logs.output))
 
     def test_fallback_tcx_contains_valid_xml(self) -> None:
         rec = ExerciseRecord(
