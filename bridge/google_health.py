@@ -282,7 +282,6 @@ class GoogleHealthClient:
                 else metrics.get("distanceMeters")
             )
             avg_hr = metrics.get("averageHeartRateBeatsPerMinute") or ex.get("averageHeartRate")
-
             name = dp.get("name", "")
             records.append(
                 ExerciseRecord(
@@ -294,7 +293,7 @@ class GoogleHealthClient:
                     duration_seconds=duration_s,
                     calories_kcal=float(calories) if calories is not None else None,
                     distance_meters=float(distance_m) if distance_m is not None else None,
-                    average_hr=int(round(avg_hr)) if avg_hr is not None else None,
+                    average_hr=int(round(float(avg_hr))) if avg_hr is not None else None,
                     raw=dp,
                 )
             )
@@ -320,7 +319,7 @@ class GoogleHealthClient:
             ts_raw = (hr.get("sampleTime") or {}).get("physicalTime")
             bpm = hr.get("beatsPerMinute")
             if ts_raw and bpm is not None:
-                samples.append(HeartRateSample(timestamp=_parse_iso_utc(ts_raw), bpm=int(round(bpm))))
+                samples.append(HeartRateSample(timestamp=_parse_iso_utc(ts_raw), bpm=int(round(float(bpm)))))
         return samples
 
     def export_exercise_tcx(
