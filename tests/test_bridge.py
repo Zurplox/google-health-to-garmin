@@ -6,14 +6,16 @@ import csv
 import json
 import tempfile
 import unittest
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
+from bridge.garmin_client import GarminBridgeClient
 from bridge.google_health import (
     ExerciseRecord,
     GoogleHealthClient,
     HydrationRecord,
+    SleepRecord,
     WeightRecord,
     build_fallback_tcx,
 )
@@ -328,6 +330,77 @@ class TestBridge(unittest.TestCase):
         session.post.reset_mock()
         client.daily_rollup("steps", "2026-11-10", "2026-12-10")
         self.assertEqual(session.post.call_count, 1)
+
+    def test_sleep_falls_back_to_create_sleep_window(self) -> None:
+        bridge = GarminBridgeClient(token_dir=self.root / "garmin_tokens")
+        mock_client = MagicMock()
+        mock_client.set_sleep_window.side_effect = RuntimeError(
+            "No sleep record found, call create_sleep_window instead"
+        )
+        bridge._client = mock_client
+
+        rec = SleepRecord(
+            record_id="s-1",
+            start_time=datetime(2026, 12, 8, 23, 0, 0, tzinfo=timezone.utc),
+            end_time=datetime(2026, 12, 9, 7, 0, 0, tzinfo=timezone.utc),
+            duration_minutes=480.0,
+        )
+        self.assertEqual(bridge.upload_sleep(rec), "sleep_window_created")
+        mock_client.create_sleep_window.assert_called_once_with(
+            "2026-12-09", rec.start_time, rec.end_time
+        )
+
+    def test_past_nap_skipped_without_error(self) -> None:
+        bridge = GarminBridgeClient(token_dir=self.root / "garmin_tokens")
+        mock_client = MagicMock()
+        bridge._client = mock_client
+
+        now = datetime.now(timezone.utc)
+        rec = SleepRecord(
+            record_id="s-nap",
+            start_time=now - timedelta(days=1, minutes=60),
+            end_time=now - timedelta(days=1),
+            duration_minutes=60.0,
+        )
+        self.assertEqual(bridge.upload_sleep(rec), "skipped_past_nap")
+        mock_client.add_nap.assert_not_called()
+
+        # Same outcome when Garmin itself rejects a nap ending before today.
+        mock_client.add_nap.side_effect = RuntimeError(
+            "napEndTimestampGMT must be today"
+        )
+        rec_today = SleepRecord(
+            record_id="s-nap2",
+            start_time=now - timedelta(minutes=90),
+            end_time=now - timedelta(minutes=30),
+            duration_minutes=60.0,
+        )
+        self.assertEqual(bridge.upload_sleep(rec_today), "skipped_past_nap")
+
+    def test_skipped_past_nap_is_persisted_not_retried(self) -> None:
+        gh = MagicMock()
+        gh.list_sleep_sessions.return_value = [
+            SleepRecord(
+                record_id="s-nap",
+                start_time=datetime(2026, 12, 8, 13, 0, 0, tzinfo=timezone.utc),
+                end_time=datetime(2026, 12, 8, 14, 0, 0, tzinfo=timezone.utc),
+                duration_minutes=60.0,
+            )
+        ]
+        garmin = MagicMock()
+        garmin.upload_sleep.return_value = "skipped_past_nap"
+
+        state_file = self.root / "state.json"
+        state = SyncState(state_file)
+        since = datetime(2026, 12, 1, tzinfo=timezone.utc)
+
+        first = run_sync(gh, garmin, state, since, {"sleep"}, dry_run=False)
+        self.assertEqual((first.sleep_skipped, first.errors), (1, 0))
+
+        reloaded = SyncState(state_file)
+        second = run_sync(gh, garmin, reloaded, since, {"sleep"}, dry_run=False)
+        self.assertEqual((second.sleep_synced, second.sleep_skipped), (0, 1))
+        garmin.upload_sleep.assert_called_once()
 
     def test_fallback_tcx_contains_valid_xml(self) -> None:
         rec = ExerciseRecord(
