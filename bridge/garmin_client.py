@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import logging
 import tempfile
+from datetime import datetime, timezone
 from pathlib import Path
 
 from garminconnect import Garmin
@@ -132,7 +133,14 @@ class GarminBridgeClient:
         return "uploaded"
 
     def upload_sleep(self, record: SleepRecord) -> str:
-        """Sync sleep window to Garmin Connect via set_sleep_window (or nap for short sessions)."""
+        """Sync sleep window to Garmin Connect via set_sleep_window (or nap for short sessions).
+
+        Main sleep: try set_sleep_window first; if Garmin says there is no
+        sleep record yet (error mentions create_sleep_window / no sleep
+        record found), fall back to create_sleep_window.
+        Naps: Garmin only accepts naps ending today; older naps are skipped
+        (not errors) so they don't fail the whole sync.
+        """
         cdate = record.end_time.strftime("%Y-%m-%d")
         if self.dry_run:
             logger.info(
@@ -146,12 +154,35 @@ class GarminBridgeClient:
 
         assert self._client is not None, "Call connect() before uploading."
         if record.duration_minutes < 180 and hasattr(self._client, "add_nap"):
-            self._client.add_nap(record.start_time, record.end_time)
+            if record.end_time.date() < datetime.now(timezone.utc).date():
+                logger.warning(
+                    "Skipping past nap %s (ended %s, before today).",
+                    record.record_id,
+                    record.end_time.date().isoformat(),
+                )
+                return "skipped_past_nap"
+            try:
+                self._client.add_nap(record.start_time, record.end_time)
+            except Exception as exc:
+                if "napEndTimestampGMT must be today" in str(exc):
+                    logger.warning("Skipping past nap %s: %s", record.record_id, exc)
+                    return "skipped_past_nap"
+                raise
             return "nap_uploaded"
 
         if hasattr(self._client, "set_sleep_window"):
-            self._client.set_sleep_window(cdate, record.start_time, record.end_time)
-            return "sleep_window_updated"
+            try:
+                self._client.set_sleep_window(cdate, record.start_time, record.end_time)
+                return "sleep_window_updated"
+            except Exception as exc:
+                msg = str(exc).lower()
+                if "create_sleep_window" in msg or "no sleep record found" in msg:
+                    if hasattr(self._client, "create_sleep_window"):
+                        self._client.create_sleep_window(
+                            cdate, record.start_time, record.end_time
+                        )
+                        return "sleep_window_created"
+                raise
 
         logger.warning("Installed garminconnect version does not expose set_sleep_window.")
         return "unsupported"

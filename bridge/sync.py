@@ -252,8 +252,13 @@ def run_sync(
             try:
                 status = garmin_client.upload_sleep(rec)
                 if not dry_run:
+                    # Persist every outcome, including skipped past naps, so a
+                    # skipped nap is never retried on the next weekly run.
                     state.mark_synced("sleep", rec.record_id, {"status": status})
-                summary.sleep_synced += 1
+                if status == "skipped_past_nap":
+                    summary.sleep_skipped += 1
+                else:
+                    summary.sleep_synced += 1
             except Exception as exc:
                 logger.warning("Sleep sync skipped/failed for %s: %s", rec.record_id, exc)
                 summary.errors += 1
