@@ -2,14 +2,14 @@ name: Sync Google Health to Garmin Connect
 
 on:
   schedule:
-    # Run every 6 hours
-    - cron: "15 */6 * * *"
+    # Run weekly every Sunday at 00:00 UTC (08:00 SGT)
+    - cron: "0 0 * * 0"
   workflow_dispatch:
     inputs:
       days:
         description: "Number of past days to check for unsynced records"
         required: false
-        default: "7"
+        default: "30"
       types:
         description: "Comma-separated domains: exercises,heart_rate,sleep,steps,body,hydration"
         required: false
@@ -50,7 +50,7 @@ jobs:
           GOOGLE_TOKEN_B64: ${{ secrets.GOOGLE_TOKEN_B64 }}
           GARMIN_TOKENS_B64: ${{ secrets.GARMIN_TOKENS_B64 }}
         run: |
-          DAYS="${{ github.event.inputs.days || '7' }}"
+          DAYS="${{ github.event.inputs.days || '30' }}"
           TYPES="${{ github.event.inputs.types || 'exercises,heart_rate,sleep,steps,body,hydration' }}"
           FLAGS="--days ${DAYS} --types ${TYPES}"
           if [ "${{ github.event.inputs.dry_run }}" = "true" ]; then
