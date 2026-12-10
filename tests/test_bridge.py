@@ -162,20 +162,20 @@ class TestBridge(unittest.TestCase):
         def _rollup(data_type: str, start_date: str, end_date: str) -> list[dict]:
             payloads = {
                 "steps": [
-                    {"startDate": {"year": 2026, "month": 12, "day": 8}, "steps": {"countSum": 8432}},
-                    {"startDate": {"year": 2026, "month": 12, "day": 9}, "steps": {"countSum": 10200}},
+                    {"civilStartTime": {"date": {"year": 2026, "month": 12, "day": 8}}, "steps": {"countSum": "8432"}},
+                    {"civilStartTime": {"date": {"year": 2026, "month": 12, "day": 9}}, "steps": {"countSum": "10200"}},
                 ],
                 "total-calories": [
-                    {"startDate": {"year": 2026, "month": 12, "day": 8}, "totalCalories": {"energyKcalSum": 2150}},
-                    {"startDate": {"year": 2026, "month": 12, "day": 9}, "totalCalories": {"energyKcalSum": 2400}},
+                    {"civilStartTime": {"date": {"year": 2026, "month": 12, "day": 8}}, "totalCalories": {"energyKcalSum": "2150"}},
+                    {"civilStartTime": {"date": {"year": 2026, "month": 12, "day": 9}}, "totalCalories": {"energyKcalSum": "2400"}},
                 ],
                 "distance": [
-                    {"startDate": {"year": 2026, "month": 12, "day": 8}, "distance": {"distanceMillimetersSum": 6500000}},
-                    {"startDate": {"year": 2026, "month": 12, "day": 9}, "distance": {"distanceMillimetersSum": 8200000}},
+                    {"civilStartTime": {"date": {"year": 2026, "month": 12, "day": 8}}, "distance": {"distanceMillimetersSum": "6500000"}},
+                    {"civilStartTime": {"date": {"year": 2026, "month": 12, "day": 9}}, "distance": {"distanceMillimetersSum": "8200000"}},
                 ],
                 "floors": [
-                    {"startDate": {"year": 2026, "month": 12, "day": 8}, "floors": {"countSum": 12}},
-                    {"startDate": {"year": 2026, "month": 12, "day": 9}, "floors": {"countSum": 8}},
+                    {"civilStartTime": {"date": {"year": 2026, "month": 12, "day": 8}}, "floors": {"countSum": "12"}},
+                    {"civilStartTime": {"date": {"year": 2026, "month": 12, "day": 9}}, "floors": {"countSum": "8"}},
                 ],
             }
             return payloads[data_type]
@@ -302,6 +302,31 @@ class TestBridge(unittest.TestCase):
         self.assertNotIn("filter", session.get.call_args.kwargs["params"])
         self.assertEqual([r.record_id for r in logs], ["h-new"])
         self.assertEqual(logs[0].volume_ml, 500.0)
+
+    @patch("bridge.google_health.Credentials.from_authorized_user_file")
+    def test_daily_rollup_uses_civil_interval_and_chunks_calories(self, mock_creds_loader: MagicMock) -> None:
+        creds = MagicMock(valid=True, expired=False, token="tok")
+        mock_creds_loader.return_value = creds
+
+        session = MagicMock()
+        session.post.return_value = FakeResponse({"rollupDataPoints": []})
+
+        client = GoogleHealthClient(self.token_path, session=session)
+        client.daily_rollup("total-calories", "2026-11-10", "2026-12-10")
+
+        # 31 days inclusive -> 14 + 14 + 3 day chunks, end exclusive (+1 day).
+        self.assertEqual(session.post.call_count, 3)
+        bodies = [c.kwargs["json"] for c in session.post.call_args_list]
+        self.assertEqual(bodies[0]["range"]["start"]["date"], {"year": 2026, "month": 11, "day": 10})
+        self.assertEqual(bodies[0]["range"]["end"]["date"], {"year": 2026, "month": 11, "day": 24})
+        self.assertEqual(bodies[0]["range"]["start"]["time"], {"hours": 0, "minutes": 0, "seconds": 0, "nanos": 0})
+        self.assertEqual(bodies[2]["range"]["end"]["date"], {"year": 2026, "month": 12, "day": 11})
+        self.assertNotIn("startDate", bodies[0]["range"])
+        self.assertNotIn("endDate", bodies[0]["range"])
+
+        session.post.reset_mock()
+        client.daily_rollup("steps", "2026-11-10", "2026-12-10")
+        self.assertEqual(session.post.call_count, 1)
 
     def test_fallback_tcx_contains_valid_xml(self) -> None:
         rec = ExerciseRecord(
