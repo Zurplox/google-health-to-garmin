@@ -69,7 +69,7 @@ jobs:
 
       - name: Commit updated sync state and Pages telemetry
         id: commit
-        if: github.event.inputs.dry_run != 'true'
+        if: always() && github.event.inputs.dry_run != 'true'
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
