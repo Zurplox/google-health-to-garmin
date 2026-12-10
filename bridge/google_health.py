@@ -83,15 +83,6 @@ def _nearest_within(
     return matched
 
 
-def _parse_bmi_value(bmi_obj: dict[str, Any]) -> float | None:
-    """BMI payloads vary by source; accept value / bmiValue / bmi."""
-    for key in ("value", "bmiValue", "bmi"):
-        val = bmi_obj.get(key)
-        if val is not None:
-            return float(val)
-    return None
-
-
 def _extract_id(resource_name: str) -> str:
     return resource_name.rstrip("/").split("/")[-1]
 
@@ -383,7 +374,13 @@ class GoogleHealthClient:
         return records
 
     def list_body_measurements(self, since_utc: datetime) -> list[WeightRecord]:
-        """Fetch weight points and pair nearby body-fat % (15 min) and BMI (10 min) readings."""
+        """Fetch weight points, pair nearby body-fat % (15 min), and compute BMI.
+
+        Google Health API has no built-in BMI data type (querying `bmi`
+        returns HTTP 400), so BMI is calculated client-side from height:
+        BMI = weight_kg / height_m^2, using the latest height at or before
+        each weigh-in (else the earliest height on record).
+        """
         since_str = since_utc.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
         weight_points = self.list_data_points(
             data_type="weight",
@@ -405,20 +402,36 @@ class GoogleHealthClient:
         except requests.HTTPError as exc:
             logger.warning("Skipping body-fat lookup: %s", exc)
 
-        bmi_samples: list[tuple[datetime, float]] = []
+        height_samples: list[tuple[datetime, float]] = []
         try:
-            bmi_points = self.list_data_points(
-                data_type="bmi",
-                filter_expr=f'bmi.sample_time.physical_time >= "{since_str}"',
-            )
-            for dp in bmi_points:
-                bm = dp.get("bmi") or {}
-                ts_raw = (bm.get("sampleTime") or {}).get("physicalTime")
-                val = _parse_bmi_value(bm)
-                if ts_raw and val is not None:
-                    bmi_samples.append((_parse_iso_utc(ts_raw), round(val, 2)))
+            # Height rarely changes: fetch all points (unfiltered) so an old
+            # height still pairs with a recent weigh-in.
+            height_points = self.list_data_points(data_type="height")
+            for dp in height_points:
+                h = dp.get("height") or {}
+                ts_raw = (h.get("sampleTime") or {}).get("physicalTime")
+                mm = h.get("heightMillimeters")
+                height_m = (
+                    float(mm) / 1000.0
+                    if mm is not None
+                    else (float(h["heightMeters"]) if h.get("heightMeters") is not None else None)
+                )
+                if ts_raw and height_m:
+                    height_samples.append((_parse_iso_utc(ts_raw), height_m))
         except requests.HTTPError as exc:
-            logger.warning("Skipping BMI lookup: %s", exc)
+            logger.warning("Skipping height lookup: %s", exc)
+
+        def _bmi_for(ts: datetime, weight_kg: float) -> float | None:
+            prior = [(hts, hm) for hts, hm in height_samples if hts <= ts]
+            if prior:
+                _, height_m = max(prior, key=lambda p: p[0])
+            elif height_samples:
+                _, height_m = min(height_samples, key=lambda p: p[0])
+            else:
+                return None
+            if height_m <= 0:
+                return None
+            return round(weight_kg / (height_m * height_m), 2)
 
         records: list[WeightRecord] = []
         for dp in weight_points:
@@ -436,7 +449,7 @@ class GoogleHealthClient:
                     timestamp=ts,
                     weight_kg=weight_kg,
                     body_fat_pct=_nearest_within(fat_samples, ts, 900.0),
-                    bmi=_nearest_within(bmi_samples, ts, 600.0),
+                    bmi=_bmi_for(ts, weight_kg),
                 )
             )
         return records
