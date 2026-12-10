@@ -5,7 +5,7 @@ from __future__ import annotations
 import logging
 import xml.etree.ElementTree as ET
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
@@ -472,20 +472,43 @@ class GoogleHealthClient:
     def daily_rollup(
         self, data_type: str, start_date: str, end_date: str
     ) -> list[dict[str, Any]]:
-        """Fetch daily rollups for one data type (steps, total-calories, distance, floors)."""
+        """Fetch daily rollups for one data type (steps, total-calories, distance, floors).
+
+        dailyRollUp takes a CivilTimeInterval range (start/end, each with date
+        + time), not startDate/endDate. `end` is exclusive, so add 1 day to
+        include end_date. total-calories is capped at 14 days per request
+        (steps, distance and floors allow 90), so chunk longer ranges.
+        """
+        start_d = date.fromisoformat(start_date)
+        end_d = date.fromisoformat(end_date) + timedelta(days=1)  # exclusive end
+        max_days = 14 if data_type == "total-calories" else 90
         url = f"{GOOGLE_HEALTH_API_BASE}/users/me/dataTypes/{data_type}/dataPoints:dailyRollUp"
-        body = {
-            "range": {
-                "startDate": _date_dict(start_date),
-                "endDate": _date_dict(end_date),
-            },
-            "windowSizeDays": 1,
-        }
-        resp = self.session.post(
-            url, headers=self._headers(), json=body, timeout=self.timeout
-        )
-        resp.raise_for_status()
-        return resp.json().get("rollupDataPoints", [])
+
+        results: list[dict[str, Any]] = []
+        cur = start_d
+        while cur < end_d:
+            chunk_end = min(cur + timedelta(days=max_days), end_d)
+            body = {
+                "range": {
+                    "start": _civil_time_dict(cur),
+                    "end": _civil_time_dict(chunk_end),
+                },
+                "windowSizeDays": 1,
+            }
+            resp = self.session.post(
+                url, headers=self._headers(), json=body, timeout=self.timeout
+            )
+            if not resp.ok:
+                logger.error(
+                    "Google Health dailyRollUp failed for %s (HTTP %s): %s",
+                    data_type,
+                    resp.status_code,
+                    resp.text,
+                )
+            resp.raise_for_status()
+            results.extend(resp.json().get("rollupDataPoints", []))
+            cur = chunk_end
+        return results
 
     def daily_steps_rollup(self, start_date: str, end_date: str) -> list[dict[str, Any]]:
         """Fetch daily step totals via dailyRollUp for Garmin Fitbit-CSV export."""
@@ -495,3 +518,11 @@ class GoogleHealthClient:
 def _date_dict(yyyy_mm_dd: str) -> dict[str, int]:
     y, m, d = (int(part) for part in yyyy_mm_dd.split("-"))
     return {"year": y, "month": m, "day": d}
+
+
+def _civil_time_dict(d: date) -> dict[str, Any]:
+    """CivilTimeInterval endpoint: midnight local date + zero time."""
+    return {
+        "date": {"year": d.year, "month": d.month, "day": d.day},
+        "time": {"hours": 0, "minutes": 0, "seconds": 0, "nanos": 0},
+    }

@@ -96,7 +96,8 @@ def write_public_status(
 
 
 def _rollup_date_str(item: dict) -> str | None:
-    start = item.get("startDate") or {}
+    # dailyRollUp returns civilStartTime.date; keep startDate as a fallback.
+    start = (item.get("civilStartTime") or {}).get("date") or item.get("startDate") or {}
     if not start:
         return None
     return f"{start['year']:04d}-{start['month']:02d}-{start['day']:02d}"
