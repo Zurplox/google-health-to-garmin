@@ -95,10 +95,10 @@ class TestBridge(unittest.TestCase):
                 {
                     "dataPoints": [
                         {
-                            "name": "users/me/dataTypes/bmi/dataPoints/bmi-101",
-                            "bmi": {
-                                "sampleTime": {"physicalTime": "2026-12-08T07:05:00Z"},
-                                "value": 24.1,
+                            "name": "users/me/dataTypes/height/dataPoints/h-101",
+                            "height": {
+                                "sampleTime": {"physicalTime": "2026-12-01T07:00:00Z"},
+                                "heightMillimeters": "1750",
                             },
                         }
                     ]
@@ -113,10 +113,11 @@ class TestBridge(unittest.TestCase):
         self.assertEqual(weights[0].record_id, "w-101")
         self.assertAlmostEqual(weights[0].weight_kg, 72.45)
         self.assertAlmostEqual(weights[0].body_fat_pct, 16.4)
-        self.assertAlmostEqual(weights[0].bmi, 24.1)
+        # BMI computed client-side: 72.45 / 1.75^2 = 23.66.
+        self.assertAlmostEqual(weights[0].bmi, 23.66)
 
     @patch("bridge.google_health.Credentials.from_authorized_user_file")
-    def test_bmi_pairing_uses_10_minute_window(self, mock_creds_loader: MagicMock) -> None:
+    def test_bmi_computed_from_older_height(self, mock_creds_loader: MagicMock) -> None:
         creds = MagicMock(valid=True, expired=False, token="tok")
         mock_creds_loader.return_value = creds
 
@@ -140,10 +141,11 @@ class TestBridge(unittest.TestCase):
                 {
                     "dataPoints": [
                         {
-                            "name": "users/me/dataTypes/bmi/dataPoints/bmi-201",
-                            "bmi": {
-                                "sampleTime": {"physicalTime": "2026-12-08T07:11:00Z"},
-                                "value": 24.1,
+                            "name": "users/me/dataTypes/height/dataPoints/h-201",
+                            "height": {
+                                # Height recorded 18 days earlier still pairs (height is static).
+                                "sampleTime": {"physicalTime": "2026-11-20T07:00:00Z"},
+                                "heightMillimeters": "1750",
                             },
                         }
                     ]
@@ -155,8 +157,7 @@ class TestBridge(unittest.TestCase):
         weights = client.list_body_measurements(datetime(2026, 12, 1, tzinfo=timezone.utc))
 
         self.assertEqual(len(weights), 1)
-        # 11 minutes away: outside the 10-minute BMI pairing window.
-        self.assertIsNone(weights[0].bmi)
+        self.assertAlmostEqual(weights[0].bmi, 23.66)
 
     def test_fitbit_csv_includes_calories_steps_distance_floors(self) -> None:
         def _rollup(data_type: str, start_date: str, end_date: str) -> list[dict]:
