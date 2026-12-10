@@ -268,6 +268,41 @@ class TestBridge(unittest.TestCase):
         self.assertEqual(exercises[0].average_hr, 152)
         self.assertAlmostEqual(exercises[0].calories_kcal, 340.0)
 
+    @patch("bridge.google_health.Credentials.from_authorized_user_file")
+    def test_hydration_filters_client_side_without_server_filter(self, mock_creds_loader: MagicMock) -> None:
+        creds = MagicMock(valid=True, expired=False, token="tok")
+        mock_creds_loader.return_value = creds
+
+        session = MagicMock()
+        session.get.return_value = FakeResponse(
+            {
+                "dataPoints": [
+                    {
+                        "name": "users/me/dataTypes/hydration-log/dataPoints/h-old",
+                        "hydrationLog": {
+                            "interval": {"startTime": "2026-11-01T09:00:00Z"},
+                            "amountConsumed": {"milliliters": 250},
+                        },
+                    },
+                    {
+                        "name": "users/me/dataTypes/hydration-log/dataPoints/h-new",
+                        "hydrationLog": {
+                            "interval": {"startTime": "2026-12-08T09:00:00Z"},
+                            "amountConsumed": {"milliliters": 500},
+                        },
+                    },
+                ]
+            }
+        )
+
+        client = GoogleHealthClient(self.token_path, session=session)
+        logs = client.list_hydration_logs(datetime(2026, 12, 1, tzinfo=timezone.utc))
+
+        # No server-side filter param: the API rejects hydration_log.interval.start_time.
+        self.assertNotIn("filter", session.get.call_args.kwargs["params"])
+        self.assertEqual([r.record_id for r in logs], ["h-new"])
+        self.assertEqual(logs[0].volume_ml, 500.0)
+
     def test_fallback_tcx_contains_valid_xml(self) -> None:
         rec = ExerciseRecord(
             record_id="ex-55",
