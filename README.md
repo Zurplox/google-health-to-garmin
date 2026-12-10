@@ -18,11 +18,10 @@ Go to **Settings -> Secrets and variables -> Actions -> New repository secret** 
 - `GOOGLE_CLIENT_SECRET` — from Google Cloud Console
 - `GARMIN_EMAIL` — your Garmin Connect login email
 - `GARMIN_PASSWORD` — your Garmin Connect password
-- `GH_ADMIN_PAT` — a Fine-Grained PAT for `Zurplox/google-health-to-garmin` with **Secrets: Read & Write** (lets `auth-google.yml` and `auth-garmin.yml` save `GOOGLE_TOKEN_B64` and `GARMIN_TOKENS_B64` securely without printing them)
 
 ### 3. Bootstrap Both Tokens from GitHub Pages (No Local Python Needed)
 1. Open **`https://zurplox.github.io/google-health-to-garmin/`**.
-2. Paste your `GOOGLE_CLIENT_ID` into **Zero-Host Auth Bootstrap** and click **Connect Google Health**. After consenting, you'll be redirected back to your Pages dashboard—click **Save Token via GitHub Actions** to populate `GOOGLE_TOKEN_B64`.
+2. Paste your `GOOGLE_CLIENT_ID` into **Zero-Host Auth Bootstrap** and click **Connect Google Health**. After consenting, you'll be redirected back to your Pages dashboard—click **Save Token via GitHub Actions** to populate `GOOGLE_TOKEN_B64`. The bootstrap workflow stores it with its job-scoped `GITHUB_TOKEN` permission.
 3. Click **Run Garmin Auth Workflow** (enter your 6-digit MFA code if enabled) to populate `GARMIN_TOKENS_B64`.
    - *Cloudflare fallback:* If Garmin blocks a GitHub Actions runner IP during initial login, run `python scripts/auth_garmin.py` once on your home network (or Codespaces) and paste the printed `GARMIN_TOKENS_B64` into GitHub Secrets.
 
