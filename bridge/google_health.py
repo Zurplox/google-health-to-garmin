@@ -442,12 +442,13 @@ class GoogleHealthClient:
         return records
 
     def list_hydration_logs(self, since_utc: datetime) -> list[HydrationRecord]:
-        """Fetch hydration-log sessions since `since_utc`."""
-        since_str = since_utc.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
-        points = self.list_data_points(
-            data_type="hydration-log",
-            filter_expr=f'hydration_log.interval.start_time >= "{since_str}"',
-        )
+        """Fetch hydration-log sessions since `since_utc`.
+
+        The API rejects every server-side interval filter for this type
+        (`hydration_log.interval.start_time` -> INVALID_DATA_POINT_FILTER),
+        so fetch unfiltered and filter client-side by timestamp instead.
+        """
+        points = self.list_data_points(data_type="hydration-log")
         records: list[HydrationRecord] = []
         for dp in points:
             hl = dp.get("hydrationLog") or {}
@@ -456,10 +457,13 @@ class GoogleHealthClient:
             ml = vol_obj.get("milliliters")
             if not ts_raw or ml is None:
                 continue
+            ts = _parse_iso_utc(ts_raw)
+            if ts < since_utc:
+                continue
             records.append(
                 HydrationRecord(
                     record_id=_extract_id(dp.get("name", "")),
-                    timestamp=_parse_iso_utc(ts_raw),
+                    timestamp=ts,
                     volume_ml=float(ml),
                 )
             )
