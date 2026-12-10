@@ -411,7 +411,7 @@
             <div class="step-badge" id="badge-3">3</div>
             <h2 class="step-title">Sign in to Garmin Connect (2FA, No Stored Password)</h2>
           </div>
-          <span class="step-status">1-time browser terminal</span>
+          <span class="step-status" id="status-3">1-time browser terminal</span>
         </div>
         <p class="step-desc">
           Garmin doesn't offer a personal web OAuth button, so open a 1-click GitHub Codespace in your browser (Python 3.12 + packages auto-install), run the command below to sign in with 2FA, and paste the printed <code>GARMIN_TOKENS_B64</code> into GitHub Secrets.
@@ -506,6 +506,40 @@
       status.className = connected ? "step-status ok" : "step-status";
     }
 
+    // Steps 2/3 real status: the secrets endpoint returns only secret names
+    // and updated_at, never secret values. Fail silently when the PAT lacks
+    // Secrets read permission, leaving the badges unchanged.
+    async function refreshSecretStatuses(token) {
+      try {
+        const res = await fetch(`https://api.github.com/repos/${REPO}/actions/secrets`, {
+          headers: {
+            "Authorization": `Bearer ${token}`,
+            "Accept": "application/vnd.github+json",
+            "X-GitHub-Api-Version": "2022-11-28",
+          },
+        });
+        if (!res.ok) return;
+        const data = await res.json();
+        const names = new Set((data.secrets || []).map((s) => s.name));
+        if (names.has("GOOGLE_TOKEN_B64")) {
+          document.getElementById("step-2").classList.add("done");
+          document.getElementById("badge-2").textContent = "✓";
+          const st2 = document.getElementById("status-2");
+          st2.textContent = "Connected";
+          st2.className = "step-status ok";
+        }
+        if (names.has("GARMIN_TOKENS_B64")) {
+          document.getElementById("step-3").classList.add("done");
+          document.getElementById("badge-3").textContent = "✓";
+          const st3 = document.getElementById("status-3");
+          st3.textContent = "Connected";
+          st3.className = "step-status ok";
+        }
+      } catch {
+        // No Secrets read permission (or offline): leave badges unchanged.
+      }
+    }
+
     async function verifyPat(token) {
       if (!token) {
         setStep1Connected(false, "Not connected");
@@ -523,6 +557,7 @@
           setStep1Connected(true, "Connected ✓");
           msg1.className = "msg ok";
           msg1.textContent = `Connected to ${REPO}. You're ready for Steps 2–4.`;
+          await refreshSecretStatuses(token);
           return true;
         }
         setStep1Connected(false, "Invalid token");
@@ -616,8 +651,7 @@
       url.searchParams.set("response_type", "code");
       url.searchParams.set("scope", GOOGLE_SCOPES);
       url.searchParams.set("access_type", "offline");
-      url.searchParams.set("prompt", "consent");
-      url.searchParams.set("login_hint", emailHint);
+      url.searchParams.set("prompt", "select_account consent");
       window.location.href = url.toString();
     });
 
