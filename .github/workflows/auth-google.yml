@@ -16,6 +16,9 @@ on:
 jobs:
   exchange-token:
     runs-on: ubuntu-latest
+    permissions:
+      actions: write
+      contents: read
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -32,7 +35,7 @@ jobs:
         env:
           GOOGLE_CLIENT_ID: ${{ secrets.GOOGLE_CLIENT_ID }}
           GOOGLE_CLIENT_SECRET: ${{ secrets.GOOGLE_CLIENT_SECRET }}
-          GH_ADMIN_PAT: ${{ secrets.GH_ADMIN_PAT }}
+          GH_TOKEN: ${{ github.token }}
           AUTH_CODE: ${{ github.event.inputs.auth_code }}
           REDIRECT_URI: ${{ github.event.inputs.redirect_uri }}
         run: |
