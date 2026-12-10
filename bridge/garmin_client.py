@@ -83,23 +83,25 @@ class GarminBridgeClient:
                 raise
 
     def upload_weight(self, record: WeightRecord) -> str:
-        """Upload weight (and body fat % when available) to Garmin Connect."""
+        """Upload weight (plus body fat % and BMI when available) to Garmin Connect."""
         ts_iso = record.timestamp.isoformat()
         if self.dry_run:
             logger.info(
-                "[dry-run] Would log weight %.2f kg (body_fat=%s) at %s",
+                "[dry-run] Would log weight %.2f kg (body_fat=%s, bmi=%s) at %s",
                 record.weight_kg,
                 record.body_fat_pct,
+                record.bmi,
                 ts_iso,
             )
             return "dry-run"
 
         assert self._client is not None, "Call connect() before uploading."
-        if record.body_fat_pct is not None:
+        if record.body_fat_pct is not None or record.bmi is not None:
             self._client.add_body_composition(
                 timestamp=ts_iso,
                 weight=record.weight_kg,
                 percent_fat=record.body_fat_pct,
+                bmi=record.bmi,
             )
         else:
             self._client.add_weigh_in(

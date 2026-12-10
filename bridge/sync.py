@@ -95,15 +95,92 @@ def write_public_status(
     status_path.write_text(json.dumps(payload, indent=2), encoding="utf-8")
 
 
+def _rollup_date_str(item: dict) -> str | None:
+    start = item.get("startDate") or {}
+    if not start:
+        return None
+    return f"{start['year']:04d}-{start['month']:02d}-{start['day']:02d}"
+
+
+def _rollup_totals(
+    rollups: list[dict], sections: list[str], keys: list[str]
+) -> dict[str, float]:
+    """Collapse dailyRollUp points into {date: value}, tolerating payload shape variants.
+
+    Distance keys carry their unit in the name (Millimeters -> km, Meters -> km).
+    """
+    totals: dict[str, float] = {}
+    for item in rollups:
+        date_str = _rollup_date_str(item)
+        if not date_str:
+            continue
+        val: float | None = None
+        used_key = ""
+        for section in sections:
+            obj = item.get(section)
+            if isinstance(obj, dict):
+                for key in keys:
+                    if obj.get(key) is not None:
+                        val = float(obj[key])
+                        used_key = key
+                        break
+                if val is not None:
+                    break
+        if val is None:
+            for key in keys:
+                if item.get(key) is not None:
+                    val = float(item[key])
+                    used_key = key
+                    break
+        if val is None:
+            continue
+        if "Millimeters" in used_key:
+            val /= 1_000_000.0
+        elif "Meters" in used_key:
+            val /= 1_000.0
+        totals[date_str] = val
+    return totals
+
+
 def export_fitbit_style_csv(
     gh_client: GoogleHealthClient,
     since_utc: datetime,
     export_dir: Path,
 ) -> tuple[Path, int]:
-    """Export daily steps rollup into a Fitbit-format CSV for Garmin Connect Web Import."""
+    """Export daily rollups into a Fitbit-format CSV for Garmin Connect Web Import.
+
+    Columns: Date, Calories Burned, Steps, Distance, Floors.
+    Distance is converted from millimeters to km; calories are kcal.
+    One failing rollup type is skipped (logged) instead of failing the whole export.
+    """
     start_date = since_utc.strftime("%Y-%m-%d")
     end_date = datetime.now(timezone.utc).strftime("%Y-%m-%d")
-    rollups = gh_client.daily_steps_rollup(start_date, end_date)
+
+    def _fetch(data_type: str) -> list[dict]:
+        try:
+            return gh_client.daily_rollup(data_type, start_date, end_date)
+        except Exception as exc:
+            logger.warning("Skipping daily %s rollup: %s", data_type, exc)
+            return []
+
+    steps = _rollup_totals(_fetch("steps"), ["steps"], ["countSum", "count", "value"])
+    calories = _rollup_totals(
+        _fetch("total-calories"),
+        ["totalCalories", "total-calories"],
+        ["energyKcalSum", "caloriesKcalSum", "energyKcal", "value"],
+    )
+    distance = _rollup_totals(
+        _fetch("distance"),
+        ["distance"],
+        ["distanceMillimetersSum", "distanceMetersSum", "distanceMillimeters", "distanceMeters"],
+    )
+    floors = _rollup_totals(
+        _fetch("floors"),
+        ["floors"],
+        ["countSum", "floorsClimbedSum", "count", "value"],
+    )
+
+    dates = sorted(set(steps) | set(calories) | set(distance) | set(floors))
 
     export_dir.mkdir(parents=True, exist_ok=True)
     out_path = export_dir / f"garmin_steps_import_{start_date}_to_{end_date}.csv"
@@ -111,17 +188,20 @@ def export_fitbit_style_csv(
     with out_path.open("w", newline="", encoding="utf-8") as fh:
         writer = csv.writer(fh)
         writer.writerow(["Activities"])
-        writer.writerow(["Date", "Steps"])
-        for item in rollups:
-            start = item.get("startDate") or {}
-            if not start:
-                continue
-            date_str = f"{start['year']:04d}-{start['month']:02d}-{start['day']:02d}"
-            steps_val = (item.get("steps") or {}).get("countSum", 0)
-            writer.writerow([date_str, int(steps_val)])
+        writer.writerow(["Date", "Calories Burned", "Steps", "Distance", "Floors"])
+        for date_str in dates:
+            writer.writerow(
+                [
+                    date_str,
+                    int(round(calories.get(date_str, 0))),
+                    int(steps.get(date_str, 0)),
+                    round(distance.get(date_str, 0.0), 2),
+                    int(floors.get(date_str, 0)),
+                ]
+            )
             rows_written += 1
 
-    logger.info("Exported %d days of steps to Fitbit-format CSV: %s", rows_written, out_path)
+    logger.info("Exported %d days of activity to Fitbit-format CSV: %s", rows_written, out_path)
     return out_path, rows_written
 
 
