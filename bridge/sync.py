@@ -221,6 +221,18 @@ def run_sync(
     garmin_client.connect()
     include_hr = "heart_rate" in enabled_types
 
+    # Garmin-first: fetch existing Garmin activities + weigh-ins once for the
+    # whole range so every upload can skip what Garmin already has.
+    preload = getattr(garmin_client, "preload_existing", None)
+    if callable(preload):
+        try:
+            preload(
+                since_utc.strftime("%Y-%m-%d"),
+                datetime.now(timezone.utc).strftime("%Y-%m-%d"),
+            )
+        except Exception as exc:
+            logger.warning("Garmin pre-check failed, guards will query per record: %s", exc)
+
     if "exercises" in enabled_types:
         exercises = gh_client.list_exercises(since_utc)
         logger.info("Found %d Google Health exercises since %s.", len(exercises), since_utc.date())
@@ -237,7 +249,10 @@ def run_sync(
                         ex.record_id,
                         {"type": ex.exercise_type, "start": ex.start_time.isoformat(), "status": status},
                     )
-                summary.exercises_synced += 1
+                if status == "skipped_existing_garmin_activity":
+                    summary.exercises_skipped += 1
+                else:
+                    summary.exercises_synced += 1
             except Exception as exc:
                 logger.error("Failed to sync exercise %s: %s", ex.record_id, exc)
                 summary.errors += 1
@@ -255,7 +270,7 @@ def run_sync(
                     # Persist every outcome, including skipped past naps, so a
                     # skipped nap is never retried on the next weekly run.
                     state.mark_synced("sleep", rec.record_id, {"status": status})
-                if status == "skipped_past_nap":
+                if status in ("skipped_past_nap", "skipped_existing_garmin_sleep"):
                     summary.sleep_skipped += 1
                 else:
                     summary.sleep_synced += 1
@@ -274,7 +289,10 @@ def run_sync(
                 status = garmin_client.upload_weight(rec)
                 if not dry_run:
                     state.mark_synced("weight", rec.record_id, {"status": status})
-                summary.weights_synced += 1
+                if status == "skipped_existing_garmin_weight":
+                    summary.weights_skipped += 1
+                else:
+                    summary.weights_synced += 1
             except Exception as exc:
                 logger.error("Failed to sync weight %s: %s", rec.record_id, exc)
                 summary.errors += 1
@@ -290,7 +308,10 @@ def run_sync(
                 status = garmin_client.upload_hydration(rec)
                 if not dry_run:
                     state.mark_synced("hydration", rec.record_id, {"status": status})
-                summary.hydration_synced += 1
+                if status == "skipped_existing_garmin_hydration":
+                    summary.hydration_skipped += 1
+                else:
+                    summary.hydration_synced += 1
             except Exception as exc:
                 logger.error("Failed to sync hydration %s: %s", rec.record_id, exc)
                 summary.errors += 1

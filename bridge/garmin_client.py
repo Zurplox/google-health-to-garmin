@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import logging
 import tempfile
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from garminconnect import Garmin
@@ -12,6 +12,50 @@ from garminconnect import Garmin
 from bridge.google_health import ExerciseRecord, HydrationRecord, SleepRecord, WeightRecord
 
 logger = logging.getLogger(__name__)
+
+# Garmin-first: never overwrite, duplicate, or double-count data Garmin
+# already has. Every upload below first checks what Garmin already holds
+# for that date / interval and skips with a "skipped_existing_garmin_*"
+# status instead of writing. Range queries (activities, weigh-ins) are
+# fetched once per sync run; per-day sleep/hydration lookups are cached.
+
+
+def _parse_garmin_datetime(value: str | None) -> datetime | None:
+    """Parse a Garmin 'YYYY-MM-DD HH:MM:SS' timestamp as UTC.
+
+    Prefers startTimeGMT (true UTC); startTimeLocal falls back to UTC, which
+    is close enough for the ±15-minute proximity guard.
+    """
+    if not value:
+        return None
+    try:
+        return datetime.strptime(value, "%Y-%m-%d %H:%M:%S").replace(tzinfo=timezone.utc)
+    except (ValueError, TypeError):
+        return None
+
+
+def _iter_weigh_ins(data: dict | list | None) -> list[dict]:
+    if isinstance(data, list):
+        return [e for e in data if isinstance(e, dict)]
+    if isinstance(data, dict):
+        for key in ("dateWeightList", "weighIns", "weightList"):
+            items = data.get(key)
+            if isinstance(items, list):
+                return [e for e in items if isinstance(e, dict)]
+    return []
+
+
+def _weigh_in_date(entry: dict) -> str | None:
+    date = entry.get("date") or entry.get("calendarDate")
+    if date:
+        return str(date)[:10]
+    ts_ms = entry.get("timestamp") or entry.get("dateTimestamp")
+    if ts_ms:
+        try:
+            return datetime.fromtimestamp(float(ts_ms) / 1000, tz=timezone.utc).strftime("%Y-%m-%d")
+        except (ValueError, TypeError, OSError):
+            return None
+    return None
 
 
 class GarminBridgeClient:
@@ -31,6 +75,12 @@ class GarminBridgeClient:
         self.is_cn = is_cn
         self.dry_run = dry_run
         self._client: Garmin | None = None
+        # Garmin-first caches: range queries fetched once per run, per-day
+        # sleep/hydration lookups cached by date.
+        self._activities_cache: list[dict] | None = None
+        self._weigh_in_dates: set[str] | None = None
+        self._sleep_cache: dict[str, dict] = {}
+        self._hydration_cache: dict[str, float] = {}
 
     def connect(self) -> None:
         if self.dry_run:
@@ -57,6 +107,116 @@ class GarminBridgeClient:
         self._client = client
         logger.info("Authenticated with Garmin Connect and saved tokens to %s.", self.token_dir)
 
+    def preload_existing(self, start_date: str, end_date: str) -> None:
+        """Fetch existing Garmin activities + weigh-ins for the sync range once.
+
+        Safe fallback: if a query fails, the guard for that domain is empty
+        (uploads proceed as before) and the failure is logged, not fatal.
+        """
+        if self.dry_run or self._client is None:
+            return
+        self._load_activities(start_date, end_date)
+        try:
+            data = self._client.get_weigh_ins(start_date, end_date) or {}
+            self._weigh_in_dates = {
+                d for d in (_weigh_in_date(e) for e in _iter_weigh_ins(data)) if d
+            }
+        except Exception as exc:
+            logger.warning("Could not fetch existing Garmin weigh-ins: %s", exc)
+            self._weigh_in_dates = set()
+
+    def _load_activities(self, start_date: str, end_date: str) -> list[dict]:
+        if self._activities_cache is not None:
+            return self._activities_cache
+        if self._client is None:
+            return []
+        try:
+            self._activities_cache = list(
+                self._client.get_activities_by_date(start_date, end_date) or []
+            )
+        except Exception as exc:
+            logger.warning("Could not fetch existing Garmin activities: %s", exc)
+            self._activities_cache = []
+        return self._activities_cache
+
+    def _existing_activity_for(self, record: ExerciseRecord) -> dict | None:
+        """Return a Garmin activity overlapping [start, end] or starting
+        within ±15 minutes of the exercise start, else None."""
+        cdate = record.start_time.strftime("%Y-%m-%d")
+        for act in self._load_activities(cdate, cdate):
+            start = _parse_garmin_datetime(
+                act.get("startTimeGMT") or act.get("startTimeLocal")
+            )
+            if start is None:
+                continue
+            duration = float(act.get("duration") or 0)
+            end = start + timedelta(seconds=duration)
+            if start < record.end_time and end > record.start_time:
+                return act
+            if abs((start - record.start_time).total_seconds()) <= 15 * 60:
+                return act
+        return None
+
+    def _sleep_data(self, cdate: str) -> dict:
+        if cdate not in self._sleep_cache:
+            if self._client is None:
+                return {}
+            try:
+                self._sleep_cache[cdate] = self._client.get_sleep_data(cdate) or {}
+            except Exception as exc:
+                logger.warning("Could not fetch Garmin sleep data for %s: %s", cdate, exc)
+                self._sleep_cache[cdate] = {}
+        return self._sleep_cache[cdate]
+
+    @staticmethod
+    def _has_main_sleep(data: dict) -> bool:
+        dto = (data or {}).get("dailySleepDTO") or {}
+        return bool(
+            dto.get("id")
+            or float(dto.get("sleepTimeSeconds") or 0) > 0
+            or dto.get("sleepStartTimestampGMT")
+        )
+
+    @staticmethod
+    def _garmin_nap_overlaps(data: dict, record: SleepRecord) -> bool:
+        """True if Garmin's sleep data for the day already contains a nap
+        overlapping this one (by nap timestamps, or any nap at all when no
+        timestamps are exposed — Garmin-first means never duplicate)."""
+        dto = (data or {}).get("dailySleepDTO") or {}
+        nap_start_ms = dto.get("napStartTimestampGMT")
+        nap_end_ms = dto.get("napEndTimestampGMT")
+        if nap_start_ms and nap_end_ms:
+            nap_start = datetime.fromtimestamp(float(nap_start_ms) / 1000, tz=timezone.utc)
+            nap_end = datetime.fromtimestamp(float(nap_end_ms) / 1000, tz=timezone.utc)
+            return nap_start < record.end_time and nap_end > record.start_time
+        return float(dto.get("napTimeSeconds") or 0) > 0
+
+    def _has_weigh_in(self, cdate: str) -> bool:
+        if self._weigh_in_dates is None:
+            if self._client is None:
+                return False
+            try:
+                data = self._client.get_daily_weigh_ins(cdate) or {}
+                self._weigh_in_dates = {
+                    d for d in (_weigh_in_date(e) for e in _iter_weigh_ins(data)) if d
+                }
+            except Exception as exc:
+                logger.warning("Could not fetch Garmin weigh-ins for %s: %s", cdate, exc)
+                return False
+        return cdate in self._weigh_in_dates
+
+    def _hydration_ml(self, cdate: str) -> float:
+        if cdate not in self._hydration_cache:
+            if self._client is None:
+                return 0.0
+            try:
+                data = self._client.get_hydration_data(cdate) or {}
+                self._hydration_cache[cdate] = float(data.get("valueInML") or 0)
+            except Exception as exc:
+                logger.warning("Could not fetch Garmin hydration data for %s: %s", cdate, exc)
+                self._hydration_cache[cdate] = 0.0
+        return self._hydration_cache[cdate]
+
     def upload_exercise_tcx(self, record: ExerciseRecord, tcx_bytes: bytes) -> str:
         """Upload a TCX activity file (with GPS & HR when present) to Garmin Connect."""
         if self.dry_run:
@@ -70,6 +230,15 @@ class GarminBridgeClient:
             return "dry-run"
 
         assert self._client is not None, "Call connect() before uploading."
+        existing = self._existing_activity_for(record)
+        if existing is not None:
+            logger.info(
+                "Skipping exercise %s: Garmin already has activity %s starting %s.",
+                record.record_id,
+                existing.get("activityId"),
+                existing.get("startTimeGMT") or existing.get("startTimeLocal"),
+            )
+            return "skipped_existing_garmin_activity"
         with tempfile.TemporaryDirectory(prefix="gh_garmin_") as tmpdir:
             tcx_path = Path(tmpdir) / f"google_health_{record.record_id}.tcx"
             tcx_path.write_bytes(tcx_bytes)
@@ -86,6 +255,7 @@ class GarminBridgeClient:
     def upload_weight(self, record: WeightRecord) -> str:
         """Upload weight (plus body fat % and BMI when available) to Garmin Connect."""
         ts_iso = record.timestamp.isoformat()
+        cdate = record.timestamp.strftime("%Y-%m-%d")
         if self.dry_run:
             logger.info(
                 "[dry-run] Would log weight %.2f kg (body_fat=%s, bmi=%s) at %s",
@@ -97,6 +267,13 @@ class GarminBridgeClient:
             return "dry-run"
 
         assert self._client is not None, "Call connect() before uploading."
+        if self._has_weigh_in(cdate):
+            logger.info(
+                "Skipping weight %s: Garmin already has a weigh-in on %s.",
+                record.record_id,
+                cdate,
+            )
+            return "skipped_existing_garmin_weight"
         if record.body_fat_pct is not None or record.bmi is not None:
             self._client.add_body_composition(
                 timestamp=ts_iso,
@@ -125,6 +302,14 @@ class GarminBridgeClient:
             return "dry-run"
 
         assert self._client is not None, "Call connect() before uploading."
+        if self._hydration_ml(cdate) > 0:
+            logger.info(
+                "Skipping hydration %s: Garmin already has %.0f ml logged on %s.",
+                record.record_id,
+                self._hydration_ml(cdate),
+                cdate,
+            )
+            return "skipped_existing_garmin_hydration"
         self._client.add_hydration_data(
             value_in_ml=record.volume_ml,
             timestamp=ts_iso,
@@ -133,13 +318,13 @@ class GarminBridgeClient:
         return "uploaded"
 
     def upload_sleep(self, record: SleepRecord) -> str:
-        """Sync sleep window to Garmin Connect via set_sleep_window (or nap for short sessions).
+        """Sync sleep to Garmin Connect — Garmin-first, never edit existing sleep.
 
-        Main sleep: try set_sleep_window first; if Garmin says there is no
-        sleep record yet (error mentions create_sleep_window / no sleep
-        record found), fall back to create_sleep_window.
+        Main sleep: only create a window when Garmin has no sleep record for
+        cdate (checked via get_sleep_data / dailySleepDTO). set_sleep_window
+        is never called, so an existing Garmin sleep record is untouched.
         Naps: Garmin only accepts naps ending today; older naps are skipped
-        (not errors) so they don't fail the whole sync.
+        (not errors), and a nap overlapping one Garmin already has is skipped.
         """
         cdate = record.end_time.strftime("%Y-%m-%d")
         if self.dry_run:
@@ -161,6 +346,13 @@ class GarminBridgeClient:
                     record.end_time.date().isoformat(),
                 )
                 return "skipped_past_nap"
+            if self._garmin_nap_overlaps(self._sleep_data(cdate), record):
+                logger.info(
+                    "Skipping nap %s: Garmin already has a nap on %s.",
+                    record.record_id,
+                    cdate,
+                )
+                return "skipped_existing_garmin_sleep"
             try:
                 self._client.add_nap(record.start_time, record.end_time)
             except Exception as exc:
@@ -170,19 +362,24 @@ class GarminBridgeClient:
                 raise
             return "nap_uploaded"
 
-        if hasattr(self._client, "set_sleep_window"):
-            try:
-                self._client.set_sleep_window(cdate, record.start_time, record.end_time)
-                return "sleep_window_updated"
-            except Exception as exc:
-                msg = str(exc).lower()
-                if "create_sleep_window" in msg or "no sleep record found" in msg:
-                    if hasattr(self._client, "create_sleep_window"):
-                        self._client.create_sleep_window(
-                            cdate, record.start_time, record.end_time
-                        )
-                        return "sleep_window_created"
-                raise
+        if self._has_main_sleep(self._sleep_data(cdate)):
+            logger.info(
+                "Skipping sleep %s: Garmin already has sleep for %s.",
+                record.record_id,
+                cdate,
+            )
+            return "skipped_existing_garmin_sleep"
 
-        logger.warning("Installed garminconnect version does not expose set_sleep_window.")
-        return "unsupported"
+        try:
+            self._client.create_sleep_window(cdate, record.start_time, record.end_time)
+        except Exception as exc:
+            msg = str(exc).lower()
+            if "already" in msg or "exists" in msg or "409" in msg:
+                logger.info(
+                    "Skipping sleep %s: Garmin reports a sleep record already exists for %s.",
+                    record.record_id,
+                    cdate,
+                )
+                return "skipped_existing_garmin_sleep"
+            raise
+        return "sleep_window_created"
