@@ -331,12 +331,32 @@ class TestBridge(unittest.TestCase):
         client.daily_rollup("steps", "2026-11-10", "2026-12-10")
         self.assertEqual(session.post.call_count, 1)
 
-    def test_sleep_falls_back_to_create_sleep_window(self) -> None:
+    def test_sleep_skipped_when_garmin_has_sleep(self) -> None:
         bridge = GarminBridgeClient(token_dir=self.root / "garmin_tokens")
         mock_client = MagicMock()
-        mock_client.set_sleep_window.side_effect = RuntimeError(
-            "No sleep record found, call create_sleep_window instead"
+        mock_client.get_sleep_data.return_value = {
+            "dailySleepDTO": {
+                "id": 12345,
+                "sleepTimeSeconds": 27000,
+                "sleepStartTimestampGMT": 1765234800000,
+            }
+        }
+        bridge._client = mock_client
+
+        rec = SleepRecord(
+            record_id="s-1",
+            start_time=datetime(2026, 12, 8, 23, 0, 0, tzinfo=timezone.utc),
+            end_time=datetime(2026, 12, 9, 7, 0, 0, tzinfo=timezone.utc),
+            duration_minutes=480.0,
         )
+        self.assertEqual(bridge.upload_sleep(rec), "skipped_existing_garmin_sleep")
+        mock_client.create_sleep_window.assert_not_called()
+        mock_client.set_sleep_window.assert_not_called()
+
+    def test_sleep_creates_window_only_when_garmin_has_none(self) -> None:
+        bridge = GarminBridgeClient(token_dir=self.root / "garmin_tokens")
+        mock_client = MagicMock()
+        mock_client.get_sleep_data.return_value = {}
         bridge._client = mock_client
 
         rec = SleepRecord(
@@ -349,6 +369,154 @@ class TestBridge(unittest.TestCase):
         mock_client.create_sleep_window.assert_called_once_with(
             "2026-12-09", rec.start_time, rec.end_time
         )
+
+        # "already exists" from create is a skip, not an error.
+        mock_client.create_sleep_window.side_effect = RuntimeError(
+            "409 sleep window already exists"
+        )
+        self.assertEqual(bridge.upload_sleep(rec), "skipped_existing_garmin_sleep")
+
+    def test_exercise_skipped_when_garmin_activity_overlaps(self) -> None:
+        bridge = GarminBridgeClient(token_dir=self.root / "garmin_tokens")
+        mock_client = MagicMock()
+        mock_client.get_activities_by_date.return_value = [
+            {
+                "activityId": 999,
+                "startTimeGMT": "2026-12-08 07:00:00",
+                "duration": 3600.0,
+            }
+        ]
+        bridge._client = mock_client
+
+        def _exercise(start: datetime, end: datetime) -> ExerciseRecord:
+            return ExerciseRecord(
+                record_id="e-1",
+                resource_name="exercises/e-1",
+                exercise_type="running",
+                start_time=start,
+                end_time=end,
+                duration_seconds=(end - start).total_seconds(),
+                calories_kcal=None,
+                distance_meters=None,
+                average_hr=None,
+                raw={},
+            )
+
+        # Overlapping interval: Garmin 07:00-08:00 vs Google 07:30-08:00.
+        overlapping = _exercise(
+            datetime(2026, 12, 8, 7, 30, tzinfo=timezone.utc),
+            datetime(2026, 12, 8, 8, 0, tzinfo=timezone.utc),
+        )
+        self.assertEqual(
+            bridge.upload_exercise_tcx(overlapping, b"<tcx/>"),
+            "skipped_existing_garmin_activity",
+        )
+        # No overlap, but starts within 15 min of the Garmin activity.
+        nearby = _exercise(
+            datetime(2026, 12, 8, 7, 10, tzinfo=timezone.utc),
+            datetime(2026, 12, 8, 7, 15, tzinfo=timezone.utc),
+        )
+        self.assertEqual(
+            bridge.upload_exercise_tcx(nearby, b"<tcx/>"),
+            "skipped_existing_garmin_activity",
+        )
+        mock_client.upload_activity.assert_not_called()
+        # Activities were fetched once and cached for both checks.
+        mock_client.get_activities_by_date.assert_called_once()
+
+    def test_weight_skipped_when_garmin_weigh_in_exists(self) -> None:
+        bridge = GarminBridgeClient(token_dir=self.root / "garmin_tokens")
+        mock_client = MagicMock()
+        mock_client.get_weigh_ins.return_value = {
+            "dateWeightList": [{"date": "2026-12-08", "weight": 63500}]
+        }
+        bridge._client = mock_client
+        bridge.preload_existing("2026-12-01", "2026-12-10")
+
+        same_day = WeightRecord(
+            record_id="w-1",
+            timestamp=datetime(2026, 12, 8, 7, 0, 0, tzinfo=timezone.utc),
+            weight_kg=63.5,
+            body_fat_pct=20.0,
+            bmi=22.5,
+        )
+        self.assertEqual(bridge.upload_weight(same_day), "skipped_existing_garmin_weight")
+        mock_client.add_body_composition.assert_not_called()
+        mock_client.add_weigh_in.assert_not_called()
+
+        other_day = WeightRecord(
+            record_id="w-2",
+            timestamp=datetime(2026, 12, 9, 7, 0, 0, tzinfo=timezone.utc),
+            weight_kg=63.4,
+        )
+        self.assertEqual(bridge.upload_weight(other_day), "uploaded")
+        mock_client.add_weigh_in.assert_called_once()
+
+    def test_hydration_skipped_when_garmin_has_water(self) -> None:
+        bridge = GarminBridgeClient(token_dir=self.root / "garmin_tokens")
+        mock_client = MagicMock()
+        mock_client.get_hydration_data.return_value = {"valueInML": 500.0}
+        bridge._client = mock_client
+
+        rec = HydrationRecord(
+            record_id="h-1",
+            timestamp=datetime(2026, 12, 8, 12, 0, 0, tzinfo=timezone.utc),
+            volume_ml=250.0,
+        )
+        self.assertEqual(bridge.upload_hydration(rec), "skipped_existing_garmin_hydration")
+        mock_client.add_hydration_data.assert_not_called()
+        # Hydration was queried once for the day and cached.
+        mock_client.get_hydration_data.assert_called_once_with("2026-12-08")
+
+    def test_nap_skipped_when_garmin_already_has_nap(self) -> None:
+        bridge = GarminBridgeClient(token_dir=self.root / "garmin_tokens")
+        mock_client = MagicMock()
+        mock_client.get_sleep_data.return_value = {
+            "dailySleepDTO": {"napTimeSeconds": 1800}
+        }
+        bridge._client = mock_client
+
+        now = datetime.now(timezone.utc)
+        rec = SleepRecord(
+            record_id="s-nap",
+            start_time=now - timedelta(minutes=90),
+            end_time=now - timedelta(minutes=30),
+            duration_minutes=60.0,
+        )
+        self.assertEqual(bridge.upload_sleep(rec), "skipped_existing_garmin_sleep")
+        mock_client.add_nap.assert_not_called()
+
+    def test_skipped_existing_garmin_exercise_is_persisted_not_retried(self) -> None:
+        gh = MagicMock()
+        gh.list_exercises.return_value = [
+            ExerciseRecord(
+                record_id="e-1",
+                resource_name="exercises/e-1",
+                exercise_type="running",
+                start_time=datetime(2026, 12, 8, 7, 30, tzinfo=timezone.utc),
+                end_time=datetime(2026, 12, 8, 8, 0, tzinfo=timezone.utc),
+                duration_seconds=1800.0,
+                calories_kcal=None,
+                distance_meters=None,
+                average_hr=None,
+                raw={},
+            )
+        ]
+        gh.export_exercise_tcx.return_value = b"<tcx/>"
+        garmin = MagicMock()
+        garmin.upload_exercise_tcx.return_value = "skipped_existing_garmin_activity"
+
+        state_file = self.root / "state.json"
+        state = SyncState(state_file)
+        since = datetime(2026, 12, 1, tzinfo=timezone.utc)
+
+        first = run_sync(gh, garmin, state, since, {"exercises"}, dry_run=False)
+        self.assertEqual((first.exercises_skipped, first.errors), (1, 0))
+
+        reloaded = SyncState(state_file)
+        second = run_sync(gh, garmin, reloaded, since, {"exercises"}, dry_run=False)
+        self.assertEqual((second.exercises_synced, second.exercises_skipped), (0, 1))
+        garmin.upload_exercise_tcx.assert_called_once()
 
     def test_past_nap_skipped_without_error(self) -> None:
         bridge = GarminBridgeClient(token_dir=self.root / "garmin_tokens")
