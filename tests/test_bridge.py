@@ -570,6 +570,86 @@ class TestBridge(unittest.TestCase):
         self.assertEqual((second.sleep_synced, second.sleep_skipped), (0, 1))
         garmin.upload_sleep.assert_called_once()
 
+    def test_dry_run_guards_still_skip(self) -> None:
+        """Dry-run runs the read-only Garmin-first guards; only writes are skipped."""
+        bridge = GarminBridgeClient(token_dir=self.root / "garmin_tokens", dry_run=True)
+        mock_client = MagicMock()
+        mock_client.get_activities_by_date.return_value = [
+            {
+                "activityId": 999,
+                "startTimeGMT": "2026-12-08 07:00:00",
+                "duration": 3600.0,
+            }
+        ]
+        mock_client.get_sleep_data.return_value = {
+            "dailySleepDTO": {"id": 12345, "sleepTimeSeconds": 27000}
+        }
+        mock_client.get_weigh_ins.return_value = {
+            "dateWeightList": [{"date": "2026-12-08"}]
+        }
+        mock_client.get_hydration_data.return_value = {"valueInML": 500.0}
+        bridge._client = mock_client
+        bridge.preload_existing("2026-12-01", "2026-12-10")
+
+        exercise = ExerciseRecord(
+            record_id="e-1",
+            resource_name="exercises/e-1",
+            exercise_type="running",
+            start_time=datetime(2026, 12, 8, 7, 30, tzinfo=timezone.utc),
+            end_time=datetime(2026, 12, 8, 8, 0, tzinfo=timezone.utc),
+            duration_seconds=1800.0,
+            calories_kcal=None,
+            distance_meters=None,
+            average_hr=None,
+            raw={},
+        )
+        self.assertEqual(
+            bridge.upload_exercise_tcx(exercise, b"<tcx/>"),
+            "skipped_existing_garmin_activity",
+        )
+        sleep = SleepRecord(
+            record_id="s-1",
+            start_time=datetime(2026, 12, 8, 23, 0, 0, tzinfo=timezone.utc),
+            end_time=datetime(2026, 12, 9, 7, 0, 0, tzinfo=timezone.utc),
+            duration_minutes=480.0,
+        )
+        self.assertEqual(bridge.upload_sleep(sleep), "skipped_existing_garmin_sleep")
+        weight = WeightRecord(
+            record_id="w-1",
+            timestamp=datetime(2026, 12, 8, 7, 0, 0, tzinfo=timezone.utc),
+            weight_kg=63.5,
+        )
+        self.assertEqual(bridge.upload_weight(weight), "skipped_existing_garmin_weight")
+        hydration = HydrationRecord(
+            record_id="h-1",
+            timestamp=datetime(2026, 12, 8, 12, 0, 0, tzinfo=timezone.utc),
+            volume_ml=250.0,
+        )
+        self.assertEqual(
+            bridge.upload_hydration(hydration), "skipped_existing_garmin_hydration"
+        )
+        mock_client.upload_activity.assert_not_called()
+        mock_client.create_sleep_window.assert_not_called()
+        mock_client.add_weigh_in.assert_not_called()
+        mock_client.add_hydration_data.assert_not_called()
+
+    def test_dry_run_without_client_fails_open(self) -> None:
+        """No Garmin login in dry-run: guards can't query, so it reports 'would upload'."""
+        bridge = GarminBridgeClient(token_dir=self.root / "garmin_tokens", dry_run=True)
+        exercise = ExerciseRecord(
+            record_id="e-1",
+            resource_name="exercises/e-1",
+            exercise_type="running",
+            start_time=datetime(2026, 12, 8, 7, 30, tzinfo=timezone.utc),
+            end_time=datetime(2026, 12, 8, 8, 0, tzinfo=timezone.utc),
+            duration_seconds=1800.0,
+            calories_kcal=None,
+            distance_meters=None,
+            average_hr=None,
+            raw={},
+        )
+        self.assertEqual(bridge.upload_exercise_tcx(exercise, b"<tcx/>"), "dry-run")
+
     def test_fallback_tcx_contains_valid_xml(self) -> None:
         rec = ExerciseRecord(
             record_id="ex-55",
