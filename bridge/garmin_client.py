@@ -83,19 +83,27 @@ class GarminBridgeClient:
         self._hydration_cache: dict[str, float] = {}
 
     def connect(self) -> None:
-        if self.dry_run:
-            logger.info("[dry-run] Skipping Garmin Connect login.")
-            return
-
+        # Dry-run still authenticates (read-only): the Garmin-first guards
+        # need to query what Garmin already has, even when nothing is written.
         token_file = self.token_dir / "garmin_tokens.json"
         if token_file.exists():
             client = Garmin(is_cn=self.is_cn)
             client.login(str(self.token_dir))
             self._client = client
-            logger.info("Authenticated with Garmin Connect using cached tokens.")
+            if self.dry_run:
+                logger.info("[dry-run] Authenticated with Garmin Connect (read-only; no writes).")
+            else:
+                logger.info("Authenticated with Garmin Connect using cached tokens.")
             return
 
         if not self.email or not self.password:
+            if self.dry_run:
+                logger.warning(
+                    "[dry-run] No cached Garmin tokens at %s and GARMIN_EMAIL/GARMIN_PASSWORD "
+                    "not set — guard checks disabled, dry-run will report 'would upload'.",
+                    token_file,
+                )
+                return
             raise RuntimeError(
                 f"No cached Garmin tokens at {token_file} and GARMIN_EMAIL/GARMIN_PASSWORD not set. "
                 "Run `python scripts/auth_garmin.py` once to generate GARMIN_TOKENS_B64."
@@ -105,15 +113,19 @@ class GarminBridgeClient:
         client = Garmin(email=self.email, password=self.password, is_cn=self.is_cn)
         client.login(str(self.token_dir))
         self._client = client
-        logger.info("Authenticated with Garmin Connect and saved tokens to %s.", self.token_dir)
+        if self.dry_run:
+            logger.info("[dry-run] Authenticated with Garmin Connect (read-only; no writes).")
+        else:
+            logger.info("Authenticated with Garmin Connect and saved tokens to %s.", self.token_dir)
 
     def preload_existing(self, start_date: str, end_date: str) -> None:
         """Fetch existing Garmin activities + weigh-ins for the sync range once.
 
         Safe fallback: if a query fails, the guard for that domain is empty
         (uploads proceed as before) and the failure is logged, not fatal.
+        In dry-run this still runs — the guard queries are read-only.
         """
-        if self.dry_run or self._client is None:
+        if self._client is None:
             return
         self._load_activities(start_date, end_date)
         try:
@@ -218,7 +230,20 @@ class GarminBridgeClient:
         return self._hydration_cache[cdate]
 
     def upload_exercise_tcx(self, record: ExerciseRecord, tcx_bytes: bytes) -> str:
-        """Upload a TCX activity file (with GPS & HR when present) to Garmin Connect."""
+        """Upload a TCX activity file (with GPS & HR when present) to Garmin Connect.
+
+        Garmin-first guard runs even in dry-run (read-only): if Garmin
+        already has the activity, it is skipped, not "would upload".
+        """
+        existing = self._existing_activity_for(record)
+        if existing is not None:
+            logger.info(
+                "Skipping exercise %s: Garmin already has activity %s starting %s.",
+                record.record_id,
+                existing.get("activityId"),
+                existing.get("startTimeGMT") or existing.get("startTimeLocal"),
+            )
+            return "skipped_existing_garmin_activity"
         if self.dry_run:
             logger.info(
                 "[dry-run] Would upload exercise %s (%s, %s, %.0fs)",
@@ -230,15 +255,6 @@ class GarminBridgeClient:
             return "dry-run"
 
         assert self._client is not None, "Call connect() before uploading."
-        existing = self._existing_activity_for(record)
-        if existing is not None:
-            logger.info(
-                "Skipping exercise %s: Garmin already has activity %s starting %s.",
-                record.record_id,
-                existing.get("activityId"),
-                existing.get("startTimeGMT") or existing.get("startTimeLocal"),
-            )
-            return "skipped_existing_garmin_activity"
         with tempfile.TemporaryDirectory(prefix="gh_garmin_") as tmpdir:
             tcx_path = Path(tmpdir) / f"google_health_{record.record_id}.tcx"
             tcx_path.write_bytes(tcx_bytes)
@@ -253,9 +269,19 @@ class GarminBridgeClient:
                 raise
 
     def upload_weight(self, record: WeightRecord) -> str:
-        """Upload weight (plus body fat % and BMI when available) to Garmin Connect."""
+        """Upload weight (plus body fat % and BMI when available) to Garmin Connect.
+
+        Garmin-first guard runs even in dry-run (read-only).
+        """
         ts_iso = record.timestamp.isoformat()
         cdate = record.timestamp.strftime("%Y-%m-%d")
+        if self._has_weigh_in(cdate):
+            logger.info(
+                "Skipping weight %s: Garmin already has a weigh-in on %s.",
+                record.record_id,
+                cdate,
+            )
+            return "skipped_existing_garmin_weight"
         if self.dry_run:
             logger.info(
                 "[dry-run] Would log weight %.2f kg (body_fat=%s, bmi=%s) at %s",
@@ -267,13 +293,6 @@ class GarminBridgeClient:
             return "dry-run"
 
         assert self._client is not None, "Call connect() before uploading."
-        if self._has_weigh_in(cdate):
-            logger.info(
-                "Skipping weight %s: Garmin already has a weigh-in on %s.",
-                record.record_id,
-                cdate,
-            )
-            return "skipped_existing_garmin_weight"
         if record.body_fat_pct is not None or record.bmi is not None:
             self._client.add_body_composition(
                 timestamp=ts_iso,
@@ -290,9 +309,20 @@ class GarminBridgeClient:
         return "uploaded"
 
     def upload_hydration(self, record: HydrationRecord) -> str:
-        """Upload a hydration entry (ml) to Garmin Connect."""
+        """Upload a hydration entry (ml) to Garmin Connect.
+
+        Garmin-first guard runs even in dry-run (read-only).
+        """
         cdate = record.timestamp.strftime("%Y-%m-%d")
         ts_iso = record.timestamp.isoformat()
+        if self._hydration_ml(cdate) > 0:
+            logger.info(
+                "Skipping hydration %s: Garmin already has %.0f ml logged on %s.",
+                record.record_id,
+                self._hydration_ml(cdate),
+                cdate,
+            )
+            return "skipped_existing_garmin_hydration"
         if self.dry_run:
             logger.info(
                 "[dry-run] Would log hydration %.0f ml on %s",
@@ -302,14 +332,6 @@ class GarminBridgeClient:
             return "dry-run"
 
         assert self._client is not None, "Call connect() before uploading."
-        if self._hydration_ml(cdate) > 0:
-            logger.info(
-                "Skipping hydration %s: Garmin already has %.0f ml logged on %s.",
-                record.record_id,
-                self._hydration_ml(cdate),
-                cdate,
-            )
-            return "skipped_existing_garmin_hydration"
         self._client.add_hydration_data(
             value_in_ml=record.volume_ml,
             timestamp=ts_iso,
@@ -325,19 +347,10 @@ class GarminBridgeClient:
         is never called, so an existing Garmin sleep record is untouched.
         Naps: Garmin only accepts naps ending today; older naps are skipped
         (not errors), and a nap overlapping one Garmin already has is skipped.
+        All guard checks run even in dry-run (read-only); only the write is
+        skipped then.
         """
         cdate = record.end_time.strftime("%Y-%m-%d")
-        if self.dry_run:
-            logger.info(
-                "[dry-run] Would sync sleep %s (%s -> %s, %.0f min)",
-                record.record_id,
-                record.start_time.isoformat(),
-                record.end_time.isoformat(),
-                record.duration_minutes,
-            )
-            return "dry-run"
-
-        assert self._client is not None, "Call connect() before uploading."
         if record.duration_minutes < 180 and hasattr(self._client, "add_nap"):
             if record.end_time.date() < datetime.now(timezone.utc).date():
                 logger.warning(
@@ -353,6 +366,16 @@ class GarminBridgeClient:
                     cdate,
                 )
                 return "skipped_existing_garmin_sleep"
+            if self.dry_run:
+                logger.info(
+                    "[dry-run] Would sync nap %s (%s -> %s, %.0f min)",
+                    record.record_id,
+                    record.start_time.isoformat(),
+                    record.end_time.isoformat(),
+                    record.duration_minutes,
+                )
+                return "dry-run"
+            assert self._client is not None, "Call connect() before uploading."
             try:
                 self._client.add_nap(record.start_time, record.end_time)
             except Exception as exc:
@@ -369,7 +392,17 @@ class GarminBridgeClient:
                 cdate,
             )
             return "skipped_existing_garmin_sleep"
+        if self.dry_run:
+            logger.info(
+                "[dry-run] Would sync sleep %s (%s -> %s, %.0f min)",
+                record.record_id,
+                record.start_time.isoformat(),
+                record.end_time.isoformat(),
+                record.duration_minutes,
+            )
+            return "dry-run"
 
+        assert self._client is not None, "Call connect() before uploading."
         try:
             self._client.create_sleep_window(cdate, record.start_time, record.end_time)
         except Exception as exc:
