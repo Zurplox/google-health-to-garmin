@@ -60,6 +60,22 @@ class TestBridge(unittest.TestCase):
     def tearDown(self) -> None:
         self.tmpdir.cleanup()
 
+    @patch("bridge.garmin_client.Garmin")
+    def test_dry_run_persists_garmin_tokens_after_login(self, garmin_cls: MagicMock) -> None:
+        token_dir = self.root / "garmin_tokens"
+        token_dir.mkdir()
+        (token_dir / "garmin_tokens.json").write_text("{}", encoding="utf-8")
+
+        client = MagicMock()
+        garmin_cls.return_value = client
+
+        bridge = GarminBridgeClient(token_dir=token_dir, dry_run=True)
+        bridge.connect()
+
+        client.login.assert_called_once_with(str(token_dir))
+        client.client.dump.assert_called_once_with(str(token_dir))
+        self.assertIs(bridge._client, client)
+
     @patch("bridge.google_health.Credentials.from_authorized_user_file")
     def test_parse_weight_and_pair_body_fat(self, mock_creds_loader: MagicMock) -> None:
         creds = MagicMock(valid=True, expired=False, token="tok")
@@ -649,6 +665,21 @@ class TestBridge(unittest.TestCase):
             raw={},
         )
         self.assertEqual(bridge.upload_exercise_tcx(exercise, b"<tcx/>"), "dry-run")
+
+    def test_dry_run_persists_garmin_tokens_after_sync(self) -> None:
+        gh = MagicMock()
+        garmin = MagicMock()
+
+        run_sync(
+            gh,
+            garmin,
+            SyncState(self.root / "state.json"),
+            datetime(2026, 12, 1, tzinfo=timezone.utc),
+            set(),
+            dry_run=True,
+        )
+
+        garmin.save_tokens.assert_called_once_with()
 
     def test_fallback_tcx_contains_valid_xml(self) -> None:
         rec = ExerciseRecord(

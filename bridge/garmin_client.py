@@ -90,6 +90,7 @@ class GarminBridgeClient:
             client = Garmin(is_cn=self.is_cn)
             client.login(str(self.token_dir))
             self._client = client
+            self.save_tokens()
             if self.dry_run:
                 logger.info("[dry-run] Authenticated with Garmin Connect (read-only; no writes).")
             else:
@@ -113,10 +114,16 @@ class GarminBridgeClient:
         client = Garmin(email=self.email, password=self.password, is_cn=self.is_cn)
         client.login(str(self.token_dir))
         self._client = client
+        self.save_tokens()
         if self.dry_run:
             logger.info("[dry-run] Authenticated with Garmin Connect (read-only; no writes).")
         else:
             logger.info("Authenticated with Garmin Connect and saved tokens to %s.", self.token_dir)
+
+    def save_tokens(self) -> None:
+        """Persist the current Garmin session, including any rotated refresh token."""
+        if self._client is not None:
+            self._client.client.dump(str(self.token_dir))
 
     def preload_existing(self, start_date: str, end_date: str) -> None:
         """Fetch existing Garmin activities + weigh-ins for the sync range once.
