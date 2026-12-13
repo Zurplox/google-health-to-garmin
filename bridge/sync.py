@@ -330,6 +330,7 @@ def run_sync(
         if status_path is not None:
             write_public_status(status_path, state, summary, enabled_types, lookback_days)
 
+    garmin_client.save_tokens()
     return summary
 
 

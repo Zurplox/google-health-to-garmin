@@ -58,6 +58,49 @@ jobs:
           fi
           python -m bridge.sync ${FLAGS}
 
+      - name: Persist rotated OAuth tokens
+        if: always()
+        env:
+          GH_ADMIN_PAT: ${{ secrets.GH_ADMIN_PAT }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+          GARMIN_TOKENS_B64: ${{ secrets.GARMIN_TOKENS_B64 }}
+          GOOGLE_TOKEN_B64: ${{ secrets.GOOGLE_TOKEN_B64 }}
+        run: |
+          set -euo pipefail
+
+          persist_token() {
+            secret_name="$1"
+            token_file="$2"
+            previous_value="$3"
+
+            if [[ ! -f "$token_file" ]]; then
+              echo "No token file found for ${secret_name}; skipping."
+              return 0
+            fi
+
+            current_value="$(base64 --wrap=0 "$token_file")"
+            if [[ "$current_value" == "$previous_value" ]]; then
+              echo "${secret_name} is unchanged."
+              return 0
+            fi
+
+            if [[ -z "$GH_ADMIN_PAT" ]]; then
+              echo "::warning::${secret_name} changed but GH_ADMIN_PAT is not set; token rotation was not persisted."
+              return 0
+            fi
+
+            python scripts/save_github_secret.py "$secret_name" "$token_file"
+          }
+
+          failures=0
+          if ! persist_token GARMIN_TOKENS_B64 tokens/garmin_tokens/garmin_tokens.json "$GARMIN_TOKENS_B64"; then
+            failures=1
+          fi
+          if ! persist_token GOOGLE_TOKEN_B64 tokens/google_token.json "$GOOGLE_TOKEN_B64"; then
+            failures=1
+          fi
+          exit "$failures"
+
       - name: Upload Garmin Fitbit-format Steps CSV artifact
         if: always()
         uses: actions/upload-artifact@v4
