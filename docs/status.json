@@ -1,14 +1,41 @@
 {
-  "last_sync_utc": "2026-12-13T14:38:30.294502+00:00",
+  "last_sync_utc": "2026-12-18T04:49:33.387639+00:00",
   "last_status": "ok",
   "totals": {
-    "exercises": 128,
-    "sleep": 35,
+    "exercises": 153,
+    "sleep": 40,
     "body": 5,
     "hydration": 3,
     "steps_days": 31
   },
   "recent_runs": [
+    {
+      "timestamp_utc": "2026-12-18T04:49:33.389477+00:00",
+      "status": "ok",
+      "types": [
+        "body",
+        "exercises",
+        "heart_rate",
+        "hydration",
+        "sleep",
+        "steps"
+      ],
+      "lookback_days": 30,
+      "synced": {
+        "exercises": 18,
+        "sleep": 5,
+        "steps_days": 31,
+        "body": 0,
+        "hydration": 0
+      },
+      "skipped": {
+        "exercises": 116,
+        "sleep": 27,
+        "body": 1,
+        "hydration": 3
+      },
+      "errors": 0
+    },
     {
       "timestamp_utc": "2026-12-13T14:38:30.295489+00:00",
       "status": "ok",
