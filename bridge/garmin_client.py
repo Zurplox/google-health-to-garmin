@@ -9,9 +9,103 @@ from pathlib import Path
 
 from garminconnect import Garmin
 
-from bridge.google_health import ExerciseRecord, HydrationRecord, SleepRecord, WeightRecord
+from bridge.google_health import (
+    BloodPressureRecord,
+    ExerciseRecord,
+    HydrationRecord,
+    SleepRecord,
+    WeightRecord,
+)
 
 logger = logging.getLogger(__name__)
+
+GARMIN_ACTIVITY_TYPES: dict[str, tuple[str, ...]] = {
+    "RUNNING": ("running",),
+    "TREADMILL": ("treadmill_running",),
+    "TREADMILL_RUNNING": ("treadmill_running",),
+    "TRAIL_RUNNING": ("trail_running",),
+    "TRACK_RUNNING": ("track_running",),
+    "WALKING": ("walking",),
+    "TREADMILL_WALKING": ("treadmill_walking",),
+    "HIKING": ("hiking",),
+    "BIKING": ("cycling",),
+    "CYCLING": ("cycling",),
+    "ROAD_BIKING": ("cycling",),
+    "MOUNTAIN_BIKING": ("mountain_biking",),
+    "INDOOR_CYCLING": ("indoor_cycling",),
+    "SPINNING": ("indoor_cycling",),
+    "STATIONARY_BIKING": ("indoor_cycling",),
+    "STRENGTH_TRAINING": ("strength_training",),
+    "WEIGHTLIFTING": ("strength_training",),
+    "WEIGHTS": ("strength_training",),
+    "HIIT": ("hiit",),
+    "HIGH_INTENSITY_INTERVAL_TRAINING": ("hiit",),
+    "ELLIPTICAL": ("elliptical",),
+    "ROWING": ("indoor_rowing",),
+    "INDOOR_ROWING": ("indoor_rowing",),
+    "STAIR_CLIMBING": ("stair_climbing",),
+    "CROSSFIT": ("fitness_equipment",),
+    "CIRCUIT_TRAINING": ("fitness_equipment",),
+    "AEROBICS": ("indoor_cardio",),
+    "CARDIO": ("indoor_cardio",),
+    "YOGA": ("yoga",),
+    "PILATES": ("pilates",),
+    "STRETCHING": ("breathwork", "yoga"),
+    "SWIMMING": ("lap_swimming",),
+    "POOL_SWIMMING": ("lap_swimming",),
+    "OPEN_WATER_SWIMMING": ("open_water_swimming",),
+    "BADMINTON": ("badminton", "racket_sports"),
+    "TENNIS": ("tennis",),
+    "PICKLEBALL": ("pickleball",),
+    "BASKETBALL": ("basketball",),
+    "SOCCER": ("soccer",),
+    "FOOTBALL": ("soccer",),
+    "GOLF": ("golf",),
+}
+
+ACTIVITY_TYPE_LABELS = {
+    "RUNNING": "Run",
+    "TREADMILL": "Treadmill Run",
+    "TREADMILL_RUNNING": "Treadmill Run",
+    "TRAIL_RUNNING": "Trail Run",
+    "TRACK_RUNNING": "Track Run",
+    "WALKING": "Walk",
+    "TREADMILL_WALKING": "Treadmill Walk",
+    "HIKING": "Hike",
+    "BIKING": "Bike Ride",
+    "CYCLING": "Bike Ride",
+    "ROAD_BIKING": "Road Bike",
+    "MOUNTAIN_BIKING": "Mountain Bike",
+    "INDOOR_CYCLING": "Indoor Cycling",
+    "SPINNING": "Spin",
+    "STATIONARY_BIKING": "Stationary Bike",
+    "STRENGTH_TRAINING": "Strength Training",
+    "WEIGHTLIFTING": "Weightlifting",
+    "WEIGHTS": "Strength Training",
+    "HIIT": "HIIT",
+    "HIGH_INTENSITY_INTERVAL_TRAINING": "HIIT",
+    "ELLIPTICAL": "Elliptical",
+    "ROWING": "Rowing",
+    "INDOOR_ROWING": "Indoor Rowing",
+    "STAIR_CLIMBING": "Stair Climbing",
+    "CROSSFIT": "CrossFit",
+    "CIRCUIT_TRAINING": "Circuit Training",
+    "AEROBICS": "Aerobics",
+    "CARDIO": "Cardio",
+    "YOGA": "Yoga",
+    "PILATES": "Pilates",
+    "STRETCHING": "Stretching",
+    "SWIMMING": "Swim",
+    "POOL_SWIMMING": "Pool Swim",
+    "OPEN_WATER_SWIMMING": "Open Water Swim",
+    "BADMINTON": "Badminton",
+    "TENNIS": "Tennis",
+    "PICKLEBALL": "Pickleball",
+    "BASKETBALL": "Basketball",
+    "SOCCER": "Soccer",
+    "FOOTBALL": "Soccer",
+    "GOLF": "Golf",
+}
 
 # Garmin-first: never overwrite, duplicate, or double-count data Garmin
 # already has. Every upload below first checks what Garmin already holds
@@ -20,18 +114,50 @@ logger = logging.getLogger(__name__)
 # fetched once per sync run; per-day sleep/hydration lookups are cached.
 
 
-def _parse_garmin_datetime(value: str | None) -> datetime | None:
-    """Parse a Garmin 'YYYY-MM-DD HH:MM:SS' timestamp as UTC.
-
-    Prefers startTimeGMT (true UTC); startTimeLocal falls back to UTC, which
-    is close enough for the ±15-minute proximity guard.
-    """
+def _parse_garmin_datetime(value: str | int | float | None) -> datetime | None:
+    """Parse Garmin timestamps as UTC for cross-source duplicate checks."""
     if not value:
         return None
     try:
-        return datetime.strptime(value, "%Y-%m-%d %H:%M:%S").replace(tzinfo=timezone.utc)
-    except (ValueError, TypeError):
+        if isinstance(value, (int, float)) or str(value).isdigit():
+            return datetime.fromtimestamp(float(value) / 1000, tz=timezone.utc)
+        parsed = datetime.fromisoformat(str(value).replace("Z", "+00:00"))
+        if parsed.tzinfo is None:
+            parsed = parsed.replace(tzinfo=timezone.utc)
+        return parsed.astimezone(timezone.utc)
+    except (ValueError, TypeError, OSError):
         return None
+
+
+def _activity_type_rows(data: object) -> list[dict]:
+    rows: list[dict] = []
+    if isinstance(data, dict):
+        if data.get("typeKey") and data.get("typeId") is not None:
+            rows.append(data)
+        for value in data.values():
+            rows.extend(_activity_type_rows(value))
+    elif isinstance(data, list):
+        for value in data:
+            rows.extend(_activity_type_rows(value))
+    return rows
+
+
+def _activity_id_from_upload_response(data: object) -> str | None:
+    if isinstance(data, dict):
+        for key in ("activityId", "activity_id"):
+            value = data.get(key)
+            if value is not None and str(value).isdigit() and int(value) > 0:
+                return str(value)
+        for value in data.values():
+            activity_id = _activity_id_from_upload_response(value)
+            if activity_id:
+                return activity_id
+    elif isinstance(data, list):
+        for value in data:
+            activity_id = _activity_id_from_upload_response(value)
+            if activity_id:
+                return activity_id
+    return None
 
 
 def _iter_weigh_ins(data: dict | list | None) -> list[dict]:
@@ -58,6 +184,54 @@ def _weigh_in_date(entry: dict) -> str | None:
     return None
 
 
+def _blood_pressure_rows(data: object) -> list[dict]:
+    rows: list[dict] = []
+    if isinstance(data, dict):
+        if any(key in data for key in ("systolic", "systolicPressure")) and any(
+            key in data for key in ("diastolic", "diastolicPressure")
+        ):
+            rows.append(data)
+        for value in data.values():
+            rows.extend(_blood_pressure_rows(value))
+    elif isinstance(data, list):
+        for value in data:
+            rows.extend(_blood_pressure_rows(value))
+    return rows
+
+
+def _blood_pressure_value(reading: dict, *keys: str) -> float | None:
+    for key in keys:
+        value = reading.get(key)
+        if isinstance(value, dict):
+            value = (
+                value.get("millimetersOfMercury")
+                or value.get("mmHg")
+                or value.get("value")
+            )
+        try:
+            if value is not None:
+                return float(value)
+        except (TypeError, ValueError):
+            continue
+    return None
+
+
+def _blood_pressure_timestamp(reading: dict) -> datetime | None:
+    for key in (
+        "measurementTimestampGMT",
+        "timestampGMT",
+        "timestamp",
+        "dateTime",
+        "measurementTimestampLocal",
+    ):
+        value = reading.get(key)
+        if value is not None:
+            parsed = _parse_garmin_datetime(value)
+            if parsed:
+                return parsed
+    return None
+
+
 class GarminBridgeClient:
     """Authenticates with Garmin Connect via saved tokens and uploads health records."""
 
@@ -81,6 +255,9 @@ class GarminBridgeClient:
         self._weigh_in_dates: set[str] | None = None
         self._sleep_cache: dict[str, dict] = {}
         self._hydration_cache: dict[str, float] = {}
+        self._blood_pressure_cache: list[dict] | None = None
+        self._blood_pressure_guard_failed = False
+        self._activity_types_cache: dict[str, dict] | None = None
 
     def connect(self) -> None:
         # Dry-run still authenticates (read-only): the Garmin-first guards
@@ -143,6 +320,18 @@ class GarminBridgeClient:
         except Exception as exc:
             logger.warning("Could not fetch existing Garmin weigh-ins: %s", exc)
             self._weigh_in_dates = set()
+
+    def preload_blood_pressure(self, start_date: str, end_date: str) -> None:
+        """Fetch Garmin blood pressure readings once for the active sync range."""
+        if self._client is None:
+            self._blood_pressure_guard_failed = True
+            return
+        try:
+            data = self._client.get_blood_pressure(start_date, end_date) or {}
+            self._blood_pressure_cache = _blood_pressure_rows(data)
+        except Exception as exc:
+            logger.warning("Could not fetch existing Garmin blood-pressure readings: %s", exc)
+            self._blood_pressure_guard_failed = True
 
     def _load_activities(self, start_date: str, end_date: str) -> list[dict]:
         if self._activities_cache is not None:
@@ -236,6 +425,131 @@ class GarminBridgeClient:
                 self._hydration_cache[cdate] = 0.0
         return self._hydration_cache[cdate]
 
+    def _activity_type(self, exercise_type: str) -> dict | None:
+        if self._activity_types_cache is None:
+            if self._client is None:
+                self._activity_types_cache = {}
+            else:
+                try:
+                    self._activity_types_cache = {
+                        str(row["typeKey"]): row
+                        for row in _activity_type_rows(self._client.get_activity_types())
+                    }
+                except Exception as exc:
+                    logger.warning("Could not fetch Garmin activity types: %s", exc)
+                    self._activity_types_cache = {}
+        normalized = exercise_type.strip().upper().replace("-", "_").replace(" ", "_")
+        for key in (*GARMIN_ACTIVITY_TYPES.get(normalized, ()), "other"):
+            activity_type = self._activity_types_cache.get(key)
+            if activity_type is not None:
+                return activity_type
+        logger.warning(
+            "No Garmin activity type available for Google Health exercise type %s.",
+            exercise_type,
+        )
+        return None
+
+    @staticmethod
+    def _activity_title(record: ExerciseRecord) -> str:
+        raw_exercise = record.raw.get("exercise") if isinstance(record.raw, dict) else None
+        exercise = raw_exercise if isinstance(raw_exercise, dict) else {}
+        for value in (
+            exercise.get("title"),
+            exercise.get("name"),
+            exercise.get("exerciseName"),
+            record.raw.get("activityName") if isinstance(record.raw, dict) else None,
+            record.raw.get("title") if isinstance(record.raw, dict) else None,
+            record.raw.get("displayName") if isinstance(record.raw, dict) else None,
+        ):
+            if isinstance(value, str) and value.strip():
+                return value.strip()
+        normalized = record.exercise_type.strip().upper().replace("-", "_").replace(" ", "_")
+        label = ACTIVITY_TYPE_LABELS.get(
+            normalized,
+            normalized.replace("_", " ").title() if normalized else "Workout",
+        )
+        hour = record.start_time.hour
+        daypart = (
+            "Morning" if 5 <= hour < 12 else
+            "Afternoon" if 12 <= hour < 17 else
+            "Evening" if 17 <= hour < 21 else
+            "Night"
+        )
+        return f"{daypart} {label}"
+
+    def _resolve_uploaded_activity_id(
+        self, upload_response: object, record: ExerciseRecord
+    ) -> str | None:
+        if hasattr(upload_response, "json"):
+            try:
+                upload_response = upload_response.json()
+            except Exception:
+                pass
+        activity_id = _activity_id_from_upload_response(upload_response)
+        if activity_id:
+            return activity_id
+
+        cdate = record.start_time.strftime("%Y-%m-%d")
+        try:
+            activities = self._client.get_activities_by_date(cdate, cdate) or []
+        except Exception as exc:
+            logger.warning("Could not resolve uploaded Garmin activity ID: %s", exc)
+            return None
+        matches: list[tuple[float, dict]] = []
+        for activity in activities:
+            start = _parse_garmin_datetime(
+                activity.get("startTimeGMT") or activity.get("startTimeLocal")
+            )
+            if start is None:
+                continue
+            delta = abs((start - record.start_time).total_seconds())
+            if delta <= 15 * 60 and activity.get("activityId") is not None:
+                matches.append((delta, activity))
+        if not matches:
+            logger.warning(
+                "Could not match uploaded Garmin activity to start time %s.",
+                record.start_time.isoformat(),
+            )
+            return None
+        return str(min(matches, key=lambda match: match[0])[1]["activityId"])
+
+    def _enrich_uploaded_activity(
+        self, upload_response: object, record: ExerciseRecord
+    ) -> None:
+        activity_id = self._resolve_uploaded_activity_id(upload_response, record)
+        if activity_id is None:
+            logger.warning("Skipping Garmin activity metadata update; no activity ID found.")
+            return
+
+        activity_type = self._activity_type(record.exercise_type)
+        if activity_type is not None:
+            try:
+                self._client.set_activity_type(
+                    activity_id=activity_id,
+                    type_id=int(activity_type["typeId"]),
+                    type_key=activity_type["typeKey"],
+                    parent_type_id=int(activity_type["parentTypeId"]),
+                )
+            except Exception as exc:
+                logger.warning("Could not set Garmin activity type: %s", exc)
+
+        try:
+            self._client.set_activity_name(activity_id, self._activity_title(record))
+        except Exception as exc:
+            logger.warning("Could not set Garmin activity name: %s", exc)
+
+        details = ["Synced from Google Health."]
+        if record.distance_meters is not None:
+            details.append(f"Distance: {record.distance_meters / 1000:.2f} km.")
+        if record.calories_kcal is not None:
+            details.append(f"Calories: {record.calories_kcal:.0f} kcal.")
+        if record.average_hr is not None:
+            details.append(f"Average heart rate: {record.average_hr} bpm.")
+        try:
+            self._client.set_activity_description(activity_id, " ".join(details))
+        except Exception as exc:
+            logger.warning("Could not set Garmin activity description: %s", exc)
+
     def upload_exercise_tcx(self, record: ExerciseRecord, tcx_bytes: bytes) -> str:
         """Upload a TCX activity file (with GPS & HR when present) to Garmin Connect.
 
@@ -266,14 +580,27 @@ class GarminBridgeClient:
             tcx_path = Path(tmpdir) / f"google_health_{record.record_id}.tcx"
             tcx_path.write_bytes(tcx_bytes)
             try:
-                self._client.upload_activity(str(tcx_path))
-                return "uploaded"
+                upload_response = self._client.upload_activity(str(tcx_path))
             except Exception as exc:
                 msg = str(exc).lower()
                 if "409" in msg or "duplicate" in msg or "already" in msg:
                     logger.info("Exercise %s already exists in Garmin Connect.", record.record_id)
                     return "duplicate"
                 raise
+            if self._activities_cache is not None:
+                self._activities_cache.append(
+                    {
+                        "activityId": _activity_id_from_upload_response(upload_response)
+                        or "uploaded",
+                        "startTimeGMT": record.start_time.strftime("%Y-%m-%d %H:%M:%S"),
+                        "duration": record.duration_seconds,
+                    }
+                )
+            try:
+                self._enrich_uploaded_activity(upload_response, record)
+            except Exception as exc:
+                logger.warning("Could not enrich Garmin activity metadata: %s", exc)
+            return "uploaded"
 
     def upload_weight(self, record: WeightRecord) -> str:
         """Upload weight (plus body fat % and BMI when available) to Garmin Connect.
@@ -343,6 +670,53 @@ class GarminBridgeClient:
             value_in_ml=record.volume_ml,
             timestamp=ts_iso,
             cdate=cdate,
+        )
+        return "uploaded"
+
+    def upload_blood_pressure(self, record: BloodPressureRecord) -> str:
+        """Add a blood-pressure reading only when Garmin has no matching value."""
+        if self._blood_pressure_cache is None and not self._blood_pressure_guard_failed:
+            cdate = record.timestamp.strftime("%Y-%m-%d")
+            self.preload_blood_pressure(cdate, cdate)
+        if self._blood_pressure_guard_failed or self._blood_pressure_cache is None:
+            raise RuntimeError("Cannot verify existing Garmin blood-pressure readings.")
+
+        record_day = record.timestamp.astimezone(timezone.utc).date()
+        for existing in self._blood_pressure_cache:
+            timestamp = _blood_pressure_timestamp(existing)
+            systolic = _blood_pressure_value(existing, "systolic", "systolicPressure")
+            diastolic = _blood_pressure_value(existing, "diastolic", "diastolicPressure")
+            if timestamp and abs((timestamp - record.timestamp).total_seconds()) <= 15 * 60:
+                logger.info("Skipping blood-pressure reading already present in Garmin.")
+                return "skipped_existing_garmin_blood_pressure"
+            if (
+                timestamp
+                and timestamp.date() == record_day
+                and systolic == record.systolic
+                and diastolic == record.diastolic
+            ):
+                logger.info("Skipping blood-pressure measurement already present in Garmin.")
+                return "skipped_existing_garmin_blood_pressure"
+
+        ts_iso = record.timestamp.isoformat()
+        if self.dry_run:
+            logger.info("[dry-run] Would add a blood-pressure reading.")
+            return "dry-run"
+
+        assert self._client is not None, "Call connect() before uploading."
+        self._client.set_blood_pressure(
+            systolic=record.systolic,
+            diastolic=record.diastolic,
+            pulse=record.pulse,
+            timestamp=ts_iso,
+        )
+        self._blood_pressure_cache.append(
+            {
+                "systolic": record.systolic,
+                "diastolic": record.diastolic,
+                "pulse": record.pulse,
+                "measurementTimestampGMT": ts_iso,
+            }
         )
         return "uploaded"
 

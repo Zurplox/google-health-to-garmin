@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import math
 import xml.etree.ElementTree as ET
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta, timezone
@@ -62,6 +63,23 @@ class HeartRateSample:
     bpm: int
 
 
+@dataclass
+class LocationSample:
+    timestamp: datetime
+    latitude: float
+    longitude: float
+    altitude_meters: float | None = None
+
+
+@dataclass
+class BloodPressureRecord:
+    record_id: str
+    timestamp: datetime
+    systolic: int
+    diastolic: int
+    pulse: int | None = None
+
+
 def _parse_iso_utc(value: str) -> datetime:
     dt = datetime.fromisoformat(value.replace("Z", "+00:00"))
     if dt.tzinfo is None:
@@ -87,6 +105,18 @@ def _extract_id(resource_name: str) -> str:
     return resource_name.rstrip("/").split("/")[-1]
 
 
+def _location_value(location: dict[str, Any], *keys: str) -> Any:
+    for key in keys:
+        value = location.get(key)
+        if isinstance(value, dict):
+            for nested_key in ("meters", "value", "degrees"):
+                if value.get(nested_key) is not None:
+                    return value[nested_key]
+        elif value is not None:
+            return value
+    return None
+
+
 def _map_tcx_sport(exercise_type: str) -> str:
     """Map Google Health exercise type strings to valid TCX Sport attributes."""
     upper = (exercise_type or "").upper()
@@ -100,8 +130,9 @@ def _map_tcx_sport(exercise_type: str) -> str:
 def build_fallback_tcx(
     record: ExerciseRecord,
     hr_samples: list[HeartRateSample] | None = None,
+    location_samples: list[LocationSample] | None = None,
 ) -> bytes:
-    """Generate a standards-compliant TCX file (with intraday HR trackpoints when available)."""
+    """Generate TCX with route, elevation, and intraday HR samples when available."""
     ns = "http://www.garmin.com/xmlschemas/TrainingCenterDatabase/v2"
     ET.register_namespace("", ns)
 
@@ -120,13 +151,23 @@ def build_fallback_tcx(
     ET.SubElement(lap, f"{{{ns}}}DistanceMeters").text = f"{record.distance_meters or 0.0:.2f}"
     ET.SubElement(lap, f"{{{ns}}}Calories").text = str(int(round(record.calories_kcal or 0)))
 
-    avg_hr = record.average_hr
-    max_hr: int | None = None
-    if hr_samples:
-        bpms = [s.bpm for s in hr_samples if s.bpm > 0]
-        if bpms:
-            avg_hr = avg_hr or int(round(sum(bpms) / len(bpms)))
-            max_hr = max(bpms)
+    hr_samples = [s for s in hr_samples or [] if s.bpm > 0]
+    location_samples = sorted(
+        (
+            sample
+            for sample in location_samples or []
+            if -90 <= sample.latitude <= 90 and -180 <= sample.longitude <= 180
+        ),
+        key=lambda sample: sample.timestamp,
+    )
+    hr_samples.sort(key=lambda sample: sample.timestamp)
+
+    avg_hr = (
+        int(round(sum(sample.bpm for sample in hr_samples) / len(hr_samples)))
+        if hr_samples
+        else record.average_hr
+    )
+    max_hr = max((sample.bpm for sample in hr_samples), default=None)
 
     if avg_hr:
         avg_hr_el = ET.SubElement(lap, f"{{{ns}}}AverageHeartRateBpm")
@@ -138,26 +179,72 @@ def build_fallback_tcx(
     ET.SubElement(lap, f"{{{ns}}}Intensity").text = "Active"
     ET.SubElement(lap, f"{{{ns}}}TriggerMethod").text = "Manual"
 
+    route_distances = [0.0]
+    for previous, current in zip(location_samples, location_samples[1:]):
+        lat1, lat2 = math.radians(previous.latitude), math.radians(current.latitude)
+        dlat = lat2 - lat1
+        dlon = math.radians(current.longitude - previous.longitude)
+        haversine = (
+            math.sin(dlat / 2) ** 2
+            + math.cos(lat1) * math.cos(lat2) * math.sin(dlon / 2) ** 2
+        )
+        route_distances.append(
+            route_distances[-1] + 2 * 6_371_000 * math.asin(math.sqrt(haversine))
+        )
+    route_length = route_distances[-1] if route_distances else 0.0
+    total_distance = (
+        record.distance_meters
+        if record.distance_meters is not None
+        else route_length
+    ) or 0.0
+    distance_scale = total_distance / route_length if route_length else 1.0
+    route_distances = [distance * distance_scale for distance in route_distances]
+
+    locations_by_time = {sample.timestamp: (index, sample) for index, sample in enumerate(location_samples)}
+    hr_by_time: dict[datetime, int] = {}
+    for sample in hr_samples:
+        hr_by_time[sample.timestamp] = sample.bpm
+    point_times = sorted(set(locations_by_time) | set(hr_by_time))
+    if not point_times:
+        point_times = [record.start_time, record.end_time]
+
+    def _distance_at(ts: datetime) -> float:
+        if not location_samples:
+            elapsed = max(0.0, (ts - record.start_time).total_seconds())
+            duration = max(record.duration_seconds, 1.0)
+            return total_distance * min(1.0, elapsed / duration)
+        if ts <= location_samples[0].timestamp:
+            return route_distances[0]
+        if ts >= location_samples[-1].timestamp:
+            return route_distances[-1]
+        for index, (left, right) in enumerate(zip(location_samples, location_samples[1:])):
+            if left.timestamp <= ts <= right.timestamp:
+                span = (right.timestamp - left.timestamp).total_seconds()
+                fraction = (
+                    (ts - left.timestamp).total_seconds() / span if span > 0 else 0.0
+                )
+                return route_distances[index] + (
+                    route_distances[index + 1] - route_distances[index]
+                ) * fraction
+        return route_distances[-1]
+
     track = ET.SubElement(lap, f"{{{ns}}}Track")
-    if hr_samples:
-        total_dur = max(record.duration_seconds, 1.0)
-        total_dist = record.distance_meters or 0.0
-        for sample in sorted(hr_samples, key=lambda s: s.timestamp):
-            elapsed = max(0.0, (sample.timestamp - record.start_time).total_seconds())
-            frac = min(1.0, elapsed / total_dur)
-            tp = ET.SubElement(track, f"{{{ns}}}Trackpoint")
-            ET.SubElement(tp, f"{{{ns}}}Time").text = sample.timestamp.strftime("%Y-%m-%dT%H:%M:%SZ")
-            ET.SubElement(tp, f"{{{ns}}}DistanceMeters").text = f"{total_dist * frac:.2f}"
+    for ts in point_times:
+        tp = ET.SubElement(track, f"{{{ns}}}Trackpoint")
+        ET.SubElement(tp, f"{{{ns}}}Time").text = ts.strftime("%Y-%m-%dT%H:%M:%SZ")
+        location_entry = locations_by_time.get(ts)
+        if location_entry:
+            sample = location_entry[1]
+            position = ET.SubElement(tp, f"{{{ns}}}Position")
+            ET.SubElement(position, f"{{{ns}}}LatitudeDegrees").text = str(sample.latitude)
+            ET.SubElement(position, f"{{{ns}}}LongitudeDegrees").text = str(sample.longitude)
+            if sample.altitude_meters is not None:
+                ET.SubElement(tp, f"{{{ns}}}AltitudeMeters").text = str(sample.altitude_meters)
+        ET.SubElement(tp, f"{{{ns}}}DistanceMeters").text = f"{_distance_at(ts):.2f}"
+        bpm = hr_by_time.get(ts)
+        if bpm is not None:
             hr_el = ET.SubElement(tp, f"{{{ns}}}HeartRateBpm")
-            ET.SubElement(hr_el, f"{{{ns}}}Value").text = str(sample.bpm)
-    else:
-        for ts, dist in ((start_iso, 0.0), (end_iso, record.distance_meters or 0.0)):
-            tp = ET.SubElement(track, f"{{{ns}}}Trackpoint")
-            ET.SubElement(tp, f"{{{ns}}}Time").text = ts
-            ET.SubElement(tp, f"{{{ns}}}DistanceMeters").text = f"{dist:.2f}"
-            if avg_hr:
-                hr_el = ET.SubElement(tp, f"{{{ns}}}HeartRateBpm")
-                ET.SubElement(hr_el, f"{{{ns}}}Value").text = str(avg_hr)
+            ET.SubElement(hr_el, f"{{{ns}}}Value").text = str(bpm)
 
     ET.SubElement(activity, f"{{{ns}}}Notes").text = (
         f"Synced from Google Health ({record.exercise_type}, id={record.record_id})"
@@ -313,6 +400,138 @@ class GoogleHealthClient:
                 samples.append(HeartRateSample(timestamp=_parse_iso_utc(ts_raw), bpm=int(round(float(bpm)))))
         return samples
 
+    def list_location_samples(
+        self, start_utc: datetime, end_utc: datetime
+    ) -> list[LocationSample]:
+        """Fetch GPS points for an exercise interval."""
+        start = start_utc.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+        end = end_utc.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+        points = self.list_data_points(
+            data_type="location",
+            filter_expr=(
+                f'location.sample_time.physical_time >= "{start}" '
+                f'AND location.sample_time.physical_time < "{end}"'
+            ),
+            page_size=5000,
+        )
+        samples: list[LocationSample] = []
+        for dp in points:
+            location = dp.get("location") or {}
+            sample_time = location.get("sampleTime") or {}
+            timestamp = sample_time.get("physicalTime") or dp.get("timestamp")
+            latitude = _location_value(
+                location, "latitudeDegrees", "latitude", "lat"
+            )
+            longitude = _location_value(
+                location, "longitudeDegrees", "longitude", "lon", "lng"
+            )
+            if not timestamp or latitude is None or longitude is None:
+                continue
+            altitude = _location_value(
+                location, "altitudeMeters", "altitude", "elevationMeters", "elevation"
+            )
+            try:
+                samples.append(
+                    LocationSample(
+                        timestamp=_parse_iso_utc(str(timestamp)),
+                        latitude=float(latitude),
+                        longitude=float(longitude),
+                        altitude_meters=float(altitude) if altitude is not None else None,
+                    )
+                )
+            except (TypeError, ValueError):
+                logger.warning("Skipping malformed Google Health location point.")
+        return samples
+
+    def list_blood_pressure(self, since_utc: datetime) -> list[BloodPressureRecord]:
+        """Fetch blood-pressure readings since `since_utc`, if the token permits it."""
+        since = since_utc.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+        try:
+            points = self.list_data_points(
+                data_type="blood-pressure",
+                filter_expr=f'blood_pressure.sample_time.physical_time >= "{since}"',
+            )
+        except requests.HTTPError as exc:
+            if exc.response is not None and exc.response.status_code in (403, 404):
+                logger.warning(
+                    "Google Health blood-pressure data is unavailable (HTTP %s); skipping.",
+                    exc.response.status_code,
+                )
+                return []
+            raise
+
+        def metric(source: dict[str, Any], *keys: str) -> float | None:
+            for key in keys:
+                value = source.get(key)
+                if isinstance(value, dict):
+                    for unit_key in (
+                        "millimetersOfMercury",
+                        "mmHg",
+                        "beatsPerMinute",
+                        "value",
+                    ):
+                        if value.get(unit_key) is not None:
+                            value = value[unit_key]
+                            break
+                if value is not None:
+                    try:
+                        return float(value)
+                    except (TypeError, ValueError):
+                        continue
+            return None
+
+        records: list[BloodPressureRecord] = []
+        for dp in points:
+            bp = dp.get("bloodPressure") or {}
+            sample_time = bp.get("sampleTime") or {}
+            timestamp = (
+                sample_time.get("physicalTime")
+                or bp.get("timestamp")
+                or dp.get("timestamp")
+            )
+            systolic = metric(
+                bp,
+                "systolicMillimetersOfMercury",
+                "systolicMmHg",
+                "systolicPressure",
+                "systolic",
+            )
+            diastolic = metric(
+                bp,
+                "diastolicMillimetersOfMercury",
+                "diastolicMmHg",
+                "diastolicPressure",
+                "diastolic",
+            )
+            pulse = metric(
+                bp,
+                "pulseBeatsPerMinute",
+                "pulseBpm",
+                "heartRateBeatsPerMinute",
+                "heartRateBpm",
+                "beatsPerMinute",
+                "pulse",
+                "heartRate",
+            )
+            if not timestamp or systolic is None or diastolic is None:
+                continue
+            try:
+                ts = _parse_iso_utc(str(timestamp))
+                if ts < since_utc:
+                    continue
+                records.append(
+                    BloodPressureRecord(
+                        record_id=_extract_id(dp.get("name", "")),
+                        timestamp=ts,
+                        systolic=int(round(systolic)),
+                        diastolic=int(round(diastolic)),
+                        pulse=int(round(pulse)) if pulse is not None else None,
+                    )
+                )
+            except (TypeError, ValueError):
+                logger.warning("Skipping malformed Google Health blood-pressure point.")
+        return records
+
     def export_exercise_tcx(
         self, record: ExerciseRecord, include_heart_rate: bool = True
     ) -> bytes:
@@ -342,7 +561,16 @@ class GoogleHealthClient:
                 hr_samples = self.list_heart_rate_samples(record.start_time, record.end_time)
             except Exception as exc:
                 logger.warning("Could not enrich fallback TCX with HR samples: %s", exc)
-        return build_fallback_tcx(record, hr_samples=hr_samples)
+        location_samples: list[LocationSample] = []
+        try:
+            location_samples = self.list_location_samples(
+                record.start_time, record.end_time
+            )
+        except Exception as exc:
+            logger.warning("Could not enrich fallback TCX with GPS samples: %s", exc)
+        return build_fallback_tcx(
+            record, hr_samples=hr_samples, location_samples=location_samples
+        )
 
     def list_sleep_sessions(self, since_utc: datetime) -> list[SleepRecord]:
         """Fetch sleep sessions since `since_utc` (pageSize capped at 25 by API)."""
