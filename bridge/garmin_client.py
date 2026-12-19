@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import logging
 import tempfile
+import time
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -142,17 +143,40 @@ def _activity_type_rows(data: object) -> list[dict]:
     return rows
 
 
+def _valid_activity_id(value: object) -> str | None:
+    if value is not None and str(value).isdigit() and int(value) > 0:
+        return str(value)
+    return None
+
+
 def _activity_id_from_upload_response(data: object) -> str | None:
+    """Extract the new activity ID from an upload_activity() response.
+
+    Garmin's TCX import returns detailedImportResult.successes[0].internalId;
+    other shapes expose activityId / id. Check the import result first so a
+    nested unrelated id is never picked up by the generic search.
+    """
     if isinstance(data, dict):
-        for key in ("activityId", "activity_id"):
-            value = data.get(key)
-            if value is not None and str(value).isdigit() and int(value) > 0:
-                return str(value)
+        import_result = data.get("detailedImportResult")
+        if isinstance(import_result, dict):
+            successes = import_result.get("successes")
+            if isinstance(successes, list):
+                for success in successes:
+                    if isinstance(success, dict):
+                        for key in ("internalId", "activityId", "activity_id", "id"):
+                            activity_id = _valid_activity_id(success.get(key))
+                            if activity_id:
+                                return activity_id
+        for key in ("internalId", "activityId", "activity_id"):
+            activity_id = _valid_activity_id(data.get(key))
+            if activity_id:
+                return activity_id
         for value in data.values():
             activity_id = _activity_id_from_upload_response(value)
             if activity_id:
                 return activity_id
-    elif isinstance(data, list):
+        return _valid_activity_id(data.get("id"))
+    if isinstance(data, list):
         for value in data:
             activity_id = _activity_id_from_upload_response(value)
             if activity_id:
@@ -477,8 +501,45 @@ class GarminBridgeClient:
         )
         return f"{daypart} {label}"
 
+    # Garmin ingests TCX uploads asynchronously; poll with backoff before
+    # giving up on resolving the new activity ID for metadata updates.
+    _UPLOAD_POLL_DELAYS = (3, 5, 8, 10)
+
+    def _snapshot_existing_activity_ids(self, record: ExerciseRecord) -> set[str]:
+        """Activity IDs already in Garmin around the workout, pre-upload.
+
+        Post-upload matching must only ever pick a newly created ID, never
+        one that existed before upload_activity() was called.
+        """
+        start = record.start_time.astimezone(timezone.utc)
+        window = (
+            (start - timedelta(days=1)).strftime("%Y-%m-%d"),
+            (start + timedelta(days=1)).strftime("%Y-%m-%d"),
+        )
+        ids: set[str] = set()
+        for activity in self._activities_cache or []:
+            activity_id = _valid_activity_id(activity.get("activityId"))
+            if activity_id:
+                ids.add(activity_id)
+        try:
+            activities = self._client.get_activities_by_date(*window) or []
+        except Exception as exc:
+            logger.warning(
+                "Could not snapshot existing Garmin activities before upload: %s",
+                exc,
+            )
+            return ids
+        for activity in activities:
+            activity_id = _valid_activity_id(activity.get("activityId"))
+            if activity_id:
+                ids.add(activity_id)
+        return ids
+
     def _resolve_uploaded_activity_id(
-        self, upload_response: object, record: ExerciseRecord
+        self,
+        upload_response: object,
+        record: ExerciseRecord,
+        pre_existing_ids: set[str] | None = None,
     ) -> str | None:
         if hasattr(upload_response, "json"):
             try:
@@ -489,37 +550,71 @@ class GarminBridgeClient:
         if activity_id:
             return activity_id
 
-        cdate = record.start_time.strftime("%Y-%m-%d")
-        try:
-            activities = self._client.get_activities_by_date(cdate, cdate) or []
-        except Exception as exc:
-            logger.warning("Could not resolve uploaded Garmin activity ID: %s", exc)
-            return None
-        matches: list[tuple[float, dict]] = []
-        for activity in activities:
-            start = _parse_garmin_datetime(
-                activity.get("startTimeGMT") or activity.get("startTimeLocal")
-            )
-            if start is None:
+        # No ID in the upload response: poll the date window (backfilled
+        # workouts can sit behind newer activities, so never rely on a
+        # most-recent list) while Garmin finishes async TCX ingestion.
+        pre_existing_ids = pre_existing_ids or set()
+        start = record.start_time.astimezone(timezone.utc)
+        window = (
+            (start - timedelta(days=1)).strftime("%Y-%m-%d"),
+            (start + timedelta(days=1)).strftime("%Y-%m-%d"),
+        )
+        last_error: Exception | None = None
+        for delay in self._UPLOAD_POLL_DELAYS:
+            time.sleep(delay)
+            try:
+                activities = self._client.get_activities_by_date(*window) or []
+            except Exception as exc:
+                last_error = exc
                 continue
-            delta = abs((start - record.start_time).total_seconds())
-            if delta <= 15 * 60 and activity.get("activityId") is not None:
-                matches.append((delta, activity))
-        if not matches:
+            matches: list[tuple[float, str]] = []
+            for activity in activities:
+                candidate_id = _valid_activity_id(activity.get("activityId"))
+                if candidate_id is None or candidate_id in pre_existing_ids:
+                    continue
+                # Strictly startTimeGMT (UTC); local time only as fallback.
+                start_value = activity.get("startTimeGMT") or activity.get(
+                    "startTimeLocal"
+                )
+                activity_start = _parse_garmin_datetime(start_value)
+                if activity_start is None:
+                    continue
+                delta = abs((activity_start - start).total_seconds())
+                if delta <= 5 * 60:
+                    matches.append((delta, candidate_id))
+            if matches:
+                return min(matches, key=lambda match: match[0])[1]
+        if last_error is not None:
             logger.warning(
-                "Could not match uploaded Garmin activity to start time %s.",
-                record.start_time.isoformat(),
+                "Could not resolve uploaded Garmin activity ID; "
+                "activity lookup failed: %s",
+                last_error,
             )
-            return None
-        return str(min(matches, key=lambda match: match[0])[1]["activityId"])
+        else:
+            logger.warning(
+                "Could not match uploaded Garmin activity to update metadata "
+                "(start=%s): no newly created activity within 5 minutes "
+                "after %d lookup attempts.",
+                start.strftime("%Y-%m-%d %H:%M:%S"),
+                len(self._UPLOAD_POLL_DELAYS),
+            )
+        return None
 
     def _enrich_uploaded_activity(
-        self, upload_response: object, record: ExerciseRecord
-    ) -> None:
-        activity_id = self._resolve_uploaded_activity_id(upload_response, record)
+        self,
+        upload_response: object,
+        record: ExerciseRecord,
+        pre_existing_ids: set[str] | None = None,
+    ) -> str | None:
+        activity_id = self._resolve_uploaded_activity_id(
+            upload_response, record, pre_existing_ids
+        )
         if activity_id is None:
-            logger.warning("Skipping Garmin activity metadata update; no activity ID found.")
-            return
+            logger.warning(
+                "Skipping Garmin activity metadata update; "
+                "uploaded activity ID could not be resolved."
+            )
+            return None
 
         activity_type = self._activity_type(record.exercise_type)
         if activity_type is not None:
@@ -549,6 +644,7 @@ class GarminBridgeClient:
             self._client.set_activity_description(activity_id, " ".join(details))
         except Exception as exc:
             logger.warning("Could not set Garmin activity description: %s", exc)
+        return activity_id
 
     def upload_exercise_tcx(self, record: ExerciseRecord, tcx_bytes: bytes) -> str:
         """Upload a TCX activity file (with GPS & HR when present) to Garmin Connect.
@@ -576,6 +672,7 @@ class GarminBridgeClient:
             return "dry-run"
 
         assert self._client is not None, "Call connect() before uploading."
+        pre_existing_ids = self._snapshot_existing_activity_ids(record)
         with tempfile.TemporaryDirectory(prefix="gh_garmin_") as tmpdir:
             tcx_path = Path(tmpdir) / f"google_health_{record.record_id}.tcx"
             tcx_path.write_bytes(tcx_bytes)
@@ -587,19 +684,23 @@ class GarminBridgeClient:
                     logger.info("Exercise %s already exists in Garmin Connect.", record.record_id)
                     return "duplicate"
                 raise
+            resolved_id: str | None = None
+            try:
+                resolved_id = self._enrich_uploaded_activity(
+                    upload_response, record, pre_existing_ids
+                )
+            except Exception as exc:
+                logger.warning("Could not enrich Garmin activity metadata: %s", exc)
             if self._activities_cache is not None:
                 self._activities_cache.append(
                     {
-                        "activityId": _activity_id_from_upload_response(upload_response)
+                        "activityId": resolved_id
+                        or _activity_id_from_upload_response(upload_response)
                         or "uploaded",
                         "startTimeGMT": record.start_time.strftime("%Y-%m-%d %H:%M:%S"),
                         "duration": record.duration_seconds,
                     }
                 )
-            try:
-                self._enrich_uploaded_activity(upload_response, record)
-            except Exception as exc:
-                logger.warning("Could not enrich Garmin activity metadata: %s", exc)
             return "uploaded"
 
     def upload_weight(self, record: WeightRecord) -> str:

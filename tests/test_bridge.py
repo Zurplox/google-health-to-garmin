@@ -970,12 +970,16 @@ class TestBridge(unittest.TestCase):
         mock_client.set_activity_name.assert_called_once_with("123", "Morning Walk")
         mock_client.set_activity_description.assert_called_once()
 
-    def test_uploaded_exercise_resolves_missing_activity_id_by_start_time(self) -> None:
+    @patch("bridge.garmin_client.time.sleep", return_value=None)
+    def test_uploaded_exercise_resolves_missing_activity_id_by_start_time(
+        self, _sleep: MagicMock
+    ) -> None:
         bridge = GarminBridgeClient(token_dir=self.root / "garmin_tokens")
         mock_client = MagicMock()
         start = datetime(2026, 12, 8, 8, tzinfo=timezone.utc)
         mock_client.get_activities_by_date.side_effect = [
-            [],
+            [],  # Garmin-first guard cache load
+            [],  # pre-upload snapshot of existing activity IDs
             [{"activityId": 456, "startTimeGMT": "2026-12-08 08:00:00"}],
         ]
         mock_client.upload_activity.return_value = {"message": "success"}
@@ -1000,6 +1004,128 @@ class TestBridge(unittest.TestCase):
 
         self.assertEqual(bridge.upload_exercise_tcx(rec, b"<tcx/>"), "uploaded")
         mock_client.set_activity_name.assert_called_once_with("456", "Morning Walk")
+
+    def test_uploaded_exercise_uses_internal_id_from_import_result(self) -> None:
+        bridge = GarminBridgeClient(token_dir=self.root / "garmin_tokens")
+        mock_client = MagicMock()
+        mock_client.get_activities_by_date.return_value = []
+        mock_client.upload_activity.return_value = {
+            "detailedImportResult": {
+                "successes": [{"internalId": 789, "externalId": "walk-3"}],
+                "failures": [],
+            }
+        }
+        mock_client.get_activity_types.return_value = {
+            "activityTypes": [
+                {"typeId": 1, "typeKey": "walking", "parentTypeId": 17}
+            ]
+        }
+        bridge._client = mock_client
+        start = datetime(2026, 12, 8, 8, tzinfo=timezone.utc)
+        rec = ExerciseRecord(
+            record_id="walk-3",
+            resource_name="exercises/walk-3",
+            exercise_type="WALKING",
+            start_time=start,
+            end_time=start + timedelta(minutes=30),
+            duration_seconds=1800,
+            calories_kcal=None,
+            distance_meters=None,
+            average_hr=None,
+            raw={},
+        )
+
+        self.assertEqual(bridge.upload_exercise_tcx(rec, b"<tcx/>"), "uploaded")
+        mock_client.set_activity_type.assert_called_once_with(
+            activity_id="789",
+            type_id=1,
+            type_key="walking",
+            parent_type_id=17,
+        )
+        mock_client.set_activity_name.assert_called_once_with("789", "Morning Walk")
+
+    @patch("bridge.garmin_client.time.sleep", return_value=None)
+    def test_uploaded_exercise_polling_finds_backfill_ignoring_existing(
+        self, sleep: MagicMock
+    ) -> None:
+        # Backfilled workout from 15 days ago: async ingestion surfaces it
+        # only on a later poll, and a pre-existing Garmin activity at the
+        # same start time must never be matched.
+        bridge = GarminBridgeClient(token_dir=self.root / "garmin_tokens")
+        mock_client = MagicMock()
+        start = datetime(2026, 12, 4, 8, tzinfo=timezone.utc)  # 15 days ago
+        pre_existing = {"activityId": 111, "startTimeGMT": "2026-12-04 08:00:00"}
+        uploaded = {"activityId": 222, "startTimeGMT": "2026-12-04 08:01:00"}
+        mock_client.get_activities_by_date.side_effect = [
+            [],  # Garmin-first guard cache load
+            [pre_existing],  # pre-upload snapshot
+            [pre_existing],  # poll 1: ingestion not finished
+            [pre_existing, uploaded],  # poll 2: new activity appears
+        ]
+        mock_client.upload_activity.return_value = {"message": "success"}
+        mock_client.get_activity_types.return_value = {
+            "activityTypes": [
+                {"typeId": 1, "typeKey": "walking", "parentTypeId": 17}
+            ]
+        }
+        bridge._client = mock_client
+        rec = ExerciseRecord(
+            record_id="walk-backfill",
+            resource_name="exercises/walk-backfill",
+            exercise_type="WALKING",
+            start_time=start,
+            end_time=start + timedelta(minutes=30),
+            duration_seconds=1800,
+            calories_kcal=None,
+            distance_meters=None,
+            average_hr=None,
+            raw={},
+        )
+
+        self.assertEqual(bridge.upload_exercise_tcx(rec, b"<tcx/>"), "uploaded")
+        mock_client.set_activity_name.assert_called_once_with("222", "Morning Walk")
+        # Polling used the ±1 day window around the backfilled start date.
+        poll_calls = mock_client.get_activities_by_date.call_args_list[2:]
+        self.assertTrue(poll_calls)
+        for call in poll_calls:
+            self.assertEqual(call.args, ("2026-12-03", "2026-12-05"))
+        self.assertEqual(
+            [call.args[0] for call in sleep.call_args_list], [3, 5]
+        )
+
+    @patch("bridge.garmin_client.time.sleep", return_value=None)
+    def test_uploaded_exercise_unmatched_metadata_falls_back_cleanly(
+        self, sleep: MagicMock
+    ) -> None:
+        bridge = GarminBridgeClient(token_dir=self.root / "garmin_tokens")
+        mock_client = MagicMock()
+        mock_client.get_activities_by_date.return_value = []
+        mock_client.upload_activity.return_value = {"message": "success"}
+        bridge._client = mock_client
+        start = datetime(2026, 12, 8, 8, tzinfo=timezone.utc)
+        rec = ExerciseRecord(
+            record_id="walk-unmatched",
+            resource_name="exercises/walk-unmatched",
+            exercise_type="WALKING",
+            start_time=start,
+            end_time=start + timedelta(minutes=30),
+            duration_seconds=1800,
+            calories_kcal=None,
+            distance_meters=None,
+            average_hr=None,
+            raw={},
+        )
+
+        with self.assertLogs("bridge.garmin_client", level="WARNING") as logs:
+            self.assertEqual(bridge.upload_exercise_tcx(rec, b"<tcx/>"), "uploaded")
+        self.assertTrue(
+            any("Could not match uploaded Garmin activity" in line for line in logs.output)
+        )
+        mock_client.set_activity_type.assert_not_called()
+        mock_client.set_activity_name.assert_not_called()
+        self.assertEqual(
+            [call.args[0] for call in sleep.call_args_list], [3, 5, 8, 10]
+        )
 
     def test_fallback_tcx_includes_route_elevation_and_heart_rate(self) -> None:
         rec = ExerciseRecord(
