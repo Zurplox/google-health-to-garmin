@@ -337,11 +337,6 @@ def run_sync(
 
     if "blood_pressure" in enabled_types:
         readings = gh_client.list_blood_pressure(since_utc)
-        logger.info(
-            "Found %d Google Health blood-pressure readings since %s.",
-            len(readings),
-            since_utc.date(),
-        )
         for rec in readings:
             if state.is_synced("blood_pressure", rec.record_id):
                 summary.blood_pressure_skipped += 1
@@ -355,7 +350,10 @@ def run_sync(
                 else:
                     summary.blood_pressure_synced += 1
             except Exception as exc:
-                logger.error("Failed to sync blood-pressure reading %s: %s", rec.record_id, exc)
+                logger.error(
+                    "Failed to sync blood-pressure reading (%s).",
+                    type(exc).__name__,
+                )
                 summary.errors += 1
 
     if "steps" in enabled_types and export_dir is not None:
@@ -455,7 +453,7 @@ def main(argv: list[str] | None = None) -> int:
     )
 
     logger.info(
-        "Sync complete | exercises=%d (skipped %d) | sleep=%d (skipped %d) | weights=%d (skipped %d) | hydration=%d (skipped %d) | blood_pressure=%d (skipped %d) | steps_csv_days=%d | errors=%d",
+        "Sync complete | exercises=%d (skipped %d) | sleep=%d (skipped %d) | weights=%d (skipped %d) | hydration=%d (skipped %d) | steps_csv_days=%d | errors=%d",
         summary.exercises_synced,
         summary.exercises_skipped,
         summary.sleep_synced,
@@ -464,8 +462,6 @@ def main(argv: list[str] | None = None) -> int:
         summary.weights_skipped,
         summary.hydration_synced,
         summary.hydration_skipped,
-        summary.blood_pressure_synced,
-        summary.blood_pressure_skipped,
         summary.steps_days_exported,
         summary.errors,
     )

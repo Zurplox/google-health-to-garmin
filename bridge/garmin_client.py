@@ -687,10 +687,7 @@ class GarminBridgeClient:
             systolic = _blood_pressure_value(existing, "systolic", "systolicPressure")
             diastolic = _blood_pressure_value(existing, "diastolic", "diastolicPressure")
             if timestamp and abs((timestamp - record.timestamp).total_seconds()) <= 15 * 60:
-                logger.info(
-                    "Skipping blood-pressure record %s: Garmin already has a nearby reading.",
-                    record.record_id,
-                )
+                logger.info("Skipping blood-pressure reading already present in Garmin.")
                 return "skipped_existing_garmin_blood_pressure"
             if (
                 timestamp
@@ -698,19 +695,12 @@ class GarminBridgeClient:
                 and systolic == record.systolic
                 and diastolic == record.diastolic
             ):
-                logger.info(
-                    "Skipping blood-pressure record %s: Garmin already has the same measurement.",
-                    record.record_id,
-                )
+                logger.info("Skipping blood-pressure measurement already present in Garmin.")
                 return "skipped_existing_garmin_blood_pressure"
 
         ts_iso = record.timestamp.isoformat()
         if self.dry_run:
-            logger.info(
-                "[dry-run] Would add blood-pressure reading %s at %s.",
-                record.record_id,
-                ts_iso,
-            )
+            logger.info("[dry-run] Would add a blood-pressure reading.")
             return "dry-run"
 
         assert self._client is not None, "Call connect() before uploading."
