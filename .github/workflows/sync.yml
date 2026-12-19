@@ -11,9 +11,9 @@ on:
         required: false
         default: "30"
       types:
-        description: "Comma-separated domains: exercises,heart_rate,sleep,steps,body,hydration,blood_pressure"
+        description: "Comma-separated domains: exercises,heart_rate,sleep,steps,body,hydration (blood_pressure is opt-in only; Google Health API v4 does not expose it yet)"
         required: false
-        default: "exercises,heart_rate,sleep,steps,body,hydration,blood_pressure"
+        default: "exercises,heart_rate,sleep,steps,body,hydration"
       dry_run:
         description: "Preview planned uploads without writing to Garmin Connect"
         type: boolean
@@ -51,7 +51,7 @@ jobs:
           GARMIN_TOKENS_B64: ${{ secrets.GARMIN_TOKENS_B64 }}
         run: |
           DAYS="${{ github.event.inputs.days || '30' }}"
-          TYPES="${{ github.event.inputs.types || 'exercises,heart_rate,sleep,steps,body,hydration,blood_pressure' }}"
+          TYPES="${{ github.event.inputs.types || 'exercises,heart_rate,sleep,steps,body,hydration' }}"
           FLAGS="--days ${DAYS} --types ${TYPES}"
           if [ "${{ github.event.inputs.dry_run }}" = "true" ]; then
             FLAGS="${FLAGS} --dry-run"
