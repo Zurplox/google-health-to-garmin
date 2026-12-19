@@ -452,7 +452,7 @@ class GoogleHealthClient:
                 filter_expr=f'blood_pressure.sample_time.physical_time >= "{since}"',
             )
         except requests.HTTPError as exc:
-            if exc.response is not None and exc.response.status_code in (403, 404):
+            if exc.response is not None and exc.response.status_code in (400, 403, 404):
                 logger.warning(
                     "Google Health blood-pressure data is unavailable (HTTP %s); skipping.",
                     exc.response.status_code,

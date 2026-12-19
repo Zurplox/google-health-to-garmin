@@ -22,7 +22,9 @@ logging.basicConfig(
 )
 logger = logging.getLogger("bridge.sync")
 
-ALL_TYPES = "exercises,heart_rate,sleep,steps,body,hydration,blood_pressure"
+# blood_pressure is opt-in only: Google Health API v4 does not expose a
+# `blood-pressure` data type yet (HTTP 400), so it stays out of the defaults.
+ALL_TYPES = "exercises,heart_rate,sleep,steps,body,hydration"
 
 
 @dataclass
@@ -336,7 +338,16 @@ def run_sync(
                 summary.errors += 1
 
     if "blood_pressure" in enabled_types:
-        readings = gh_client.list_blood_pressure(since_utc)
+        try:
+            readings = gh_client.list_blood_pressure(since_utc)
+        except Exception as exc:
+            # Fail-soft: an unsupported blood-pressure endpoint must never
+            # crash the run. No health values are logged here.
+            logger.warning(
+                "Blood-pressure sync skipped; readings unavailable (%s).",
+                type(exc).__name__,
+            )
+            readings = []
         for rec in readings:
             if state.is_synced("blood_pressure", rec.record_id):
                 summary.blood_pressure_skipped += 1

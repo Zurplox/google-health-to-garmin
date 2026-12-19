@@ -27,7 +27,7 @@ from bridge.google_health import (
     build_fallback_tcx,
 )
 from bridge.state import SyncState
-from bridge.sync import export_fitbit_style_csv, run_sync
+from bridge.sync import ALL_TYPES, export_fitbit_style_csv, run_sync
 
 
 class FakeResponse:
@@ -466,7 +466,7 @@ class TestBridge(unittest.TestCase):
     ) -> None:
         mock_creds_loader.return_value = MagicMock(valid=True, expired=False, token="tok")
         client = GoogleHealthClient(self.token_path, session=MagicMock())
-        for status_code in (403, 404):
+        for status_code in (400, 403, 404):
             with self.subTest(status_code=status_code):
                 error = requests.HTTPError(f"HTTP {status_code}")
                 error.response = SimpleNamespace(status_code=status_code)
@@ -1153,6 +1153,38 @@ class TestBridge(unittest.TestCase):
         self.assertEqual((second.exercises_synced, second.weights_synced, second.hydration_synced), (0, 0, 0))
         self.assertEqual((second.exercises_skipped, second.weights_skipped, second.hydration_skipped), (1, 1, 1))
         self.assertEqual((second.blood_pressure_synced, second.blood_pressure_skipped), (0, 1))
+
+    def test_default_types_exclude_blood_pressure(self) -> None:
+        # Google Health API v4 has no `blood-pressure` data type yet (HTTP
+        # 400), so blood_pressure must stay opt-in, never a default domain.
+        self.assertNotIn("blood_pressure", ALL_TYPES.split(","))
+        self.assertEqual(
+            ALL_TYPES, "exercises,heart_rate,sleep,steps,body,hydration"
+        )
+
+    def test_sync_blood_pressure_fetch_failure_is_fail_soft(self) -> None:
+        # Explicitly requesting blood_pressure must not crash the run when
+        # the endpoint is unsupported (HTTP 400 from the API).
+        gh = MagicMock()
+        error = requests.HTTPError("HTTP 400")
+        error.response = SimpleNamespace(status_code=400)
+        gh.list_blood_pressure.side_effect = error
+        garmin = MagicMock()
+        state = SyncState(self.root / "state.json")
+        with self.assertLogs("bridge.sync", level="WARNING"):
+            summary = run_sync(
+                gh,
+                garmin,
+                state,
+                datetime(2026, 12, 1, tzinfo=timezone.utc),
+                {"blood_pressure"},
+                dry_run=True,
+            )
+        self.assertEqual(summary.errors, 0)
+        self.assertEqual(
+            (summary.blood_pressure_synced, summary.blood_pressure_skipped), (0, 0)
+        )
+        garmin.upload_blood_pressure.assert_not_called()
 
 
 if __name__ == "__main__":
