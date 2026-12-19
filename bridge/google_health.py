@@ -5,7 +5,7 @@ from __future__ import annotations
 import logging
 import xml.etree.ElementTree as ET
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
@@ -67,6 +67,20 @@ def _parse_iso_utc(value: str) -> datetime:
     if dt.tzinfo is None:
         dt = dt.replace(tzinfo=timezone.utc)
     return dt.astimezone(timezone.utc)
+
+
+def _nearest_within(
+    samples: list[tuple[datetime, float]], ts: datetime, window_seconds: float
+) -> float | None:
+    """Return the sample value nearest to `ts` within `window_seconds`, else None."""
+    matched: float | None = None
+    best_delta = window_seconds
+    for sample_ts, value in samples:
+        delta = abs((sample_ts - ts).total_seconds())
+        if delta <= best_delta:
+            best_delta = delta
+            matched = value
+    return matched
 
 
 def _extract_id(resource_name: str) -> str:
@@ -214,6 +228,13 @@ class GoogleHealthClient:
             resp = self.session.get(
                 url, headers=self._headers(), params=params, timeout=self.timeout
             )
+            if not resp.ok:
+                logger.error(
+                    "Google Health API request failed (HTTP %s %s): %s",
+                    resp.status_code,
+                    url,
+                    resp.text,
+                )
             resp.raise_for_status()
             payload = resp.json()
             results.extend(payload.get("dataPoints", []))
@@ -225,10 +246,10 @@ class GoogleHealthClient:
 
     def list_exercises(self, since_utc: datetime) -> list[ExerciseRecord]:
         """Fetch exercise sessions since `since_utc` (pageSize capped at 25 by API)."""
-        since_str = since_utc.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+        since_date = since_utc.astimezone(timezone.utc).strftime("%Y-%m-%d")
         points = self.list_data_points(
             data_type="exercise",
-            filter_expr=f'exercise.interval.start_time >= "{since_str}"',
+            filter_expr=f'exercise.interval.civil_start_time >= "{since_date}"',
             page_size=25,
         )
         records: list[ExerciseRecord] = []
@@ -252,7 +273,6 @@ class GoogleHealthClient:
                 else metrics.get("distanceMeters")
             )
             avg_hr = metrics.get("averageHeartRateBeatsPerMinute") or ex.get("averageHeartRate")
-
             name = dp.get("name", "")
             records.append(
                 ExerciseRecord(
@@ -264,7 +284,7 @@ class GoogleHealthClient:
                     duration_seconds=duration_s,
                     calories_kcal=float(calories) if calories is not None else None,
                     distance_meters=float(distance_m) if distance_m is not None else None,
-                    average_hr=int(round(avg_hr)) if avg_hr is not None else None,
+                    average_hr=int(round(float(avg_hr))) if avg_hr is not None else None,
                     raw=dp,
                 )
             )
@@ -290,7 +310,7 @@ class GoogleHealthClient:
             ts_raw = (hr.get("sampleTime") or {}).get("physicalTime")
             bpm = hr.get("beatsPerMinute")
             if ts_raw and bpm is not None:
-                samples.append(HeartRateSample(timestamp=_parse_iso_utc(ts_raw), bpm=int(round(bpm))))
+                samples.append(HeartRateSample(timestamp=_parse_iso_utc(ts_raw), bpm=int(round(float(bpm)))))
         return samples
 
     def export_exercise_tcx(
@@ -329,7 +349,7 @@ class GoogleHealthClient:
         since_str = since_utc.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
         points = self.list_data_points(
             data_type="sleep",
-            filter_expr=f'sleep.interval.start_time >= "{since_str}"',
+            filter_expr=f'sleep.interval.end_time >= "{since_str}"',
             page_size=25,
         )
         records: list[SleepRecord] = []
@@ -354,7 +374,13 @@ class GoogleHealthClient:
         return records
 
     def list_body_measurements(self, since_utc: datetime) -> list[WeightRecord]:
-        """Fetch weight points and pair nearby body-fat % readings within 15 minutes."""
+        """Fetch weight points, pair nearby body-fat % (15 min), and compute BMI.
+
+        Google Health API has no built-in BMI data type (querying `bmi`
+        returns HTTP 400), so BMI is calculated client-side from height:
+        BMI = weight_kg / height_m^2, using the latest height at or before
+        each weigh-in (else the earliest height on record).
+        """
         since_str = since_utc.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
         weight_points = self.list_data_points(
             data_type="weight",
@@ -372,9 +398,40 @@ class GoogleHealthClient:
                 ts_raw = (bf.get("sampleTime") or {}).get("physicalTime")
                 pct = bf.get("percentage")
                 if ts_raw and pct is not None:
-                    fat_samples.append((_parse_iso_utc(ts_raw), float(pct)))
+                    fat_samples.append((_parse_iso_utc(ts_raw), round(float(pct), 2)))
         except requests.HTTPError as exc:
             logger.warning("Skipping body-fat lookup: %s", exc)
+
+        height_samples: list[tuple[datetime, float]] = []
+        try:
+            # Height rarely changes: fetch all points (unfiltered) so an old
+            # height still pairs with a recent weigh-in.
+            height_points = self.list_data_points(data_type="height")
+            for dp in height_points:
+                h = dp.get("height") or {}
+                ts_raw = (h.get("sampleTime") or {}).get("physicalTime")
+                mm = h.get("heightMillimeters")
+                height_m = (
+                    float(mm) / 1000.0
+                    if mm is not None
+                    else (float(h["heightMeters"]) if h.get("heightMeters") is not None else None)
+                )
+                if ts_raw and height_m:
+                    height_samples.append((_parse_iso_utc(ts_raw), height_m))
+        except requests.HTTPError as exc:
+            logger.warning("Skipping height lookup: %s", exc)
+
+        def _bmi_for(ts: datetime, weight_kg: float) -> float | None:
+            prior = [(hts, hm) for hts, hm in height_samples if hts <= ts]
+            if prior:
+                _, height_m = max(prior, key=lambda p: p[0])
+            elif height_samples:
+                _, height_m = min(height_samples, key=lambda p: p[0])
+            else:
+                return None
+            if height_m <= 0:
+                return None
+            return round(weight_kg / (height_m * height_m), 2)
 
         records: list[WeightRecord] = []
         for dp in weight_points:
@@ -386,31 +443,25 @@ class GoogleHealthClient:
             ts = _parse_iso_utc(ts_raw)
             weight_kg = round(float(grams) / 1000.0, 3)
 
-            matched_fat: float | None = None
-            best_delta = 900.0
-            for fat_ts, pct in fat_samples:
-                delta = abs((fat_ts - ts).total_seconds())
-                if delta <= best_delta:
-                    best_delta = delta
-                    matched_fat = round(pct, 2)
-
             records.append(
                 WeightRecord(
                     record_id=_extract_id(dp.get("name", "")),
                     timestamp=ts,
                     weight_kg=weight_kg,
-                    body_fat_pct=matched_fat,
+                    body_fat_pct=_nearest_within(fat_samples, ts, 900.0),
+                    bmi=_bmi_for(ts, weight_kg),
                 )
             )
         return records
 
     def list_hydration_logs(self, since_utc: datetime) -> list[HydrationRecord]:
-        """Fetch hydration-log sessions since `since_utc`."""
-        since_str = since_utc.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
-        points = self.list_data_points(
-            data_type="hydration-log",
-            filter_expr=f'hydration_log.interval.start_time >= "{since_str}"',
-        )
+        """Fetch hydration-log sessions since `since_utc`.
+
+        The API rejects every server-side interval filter for this type
+        (`hydration_log.interval.start_time` -> INVALID_DATA_POINT_FILTER),
+        so fetch unfiltered and filter client-side by timestamp instead.
+        """
+        points = self.list_data_points(data_type="hydration-log")
         records: list[HydrationRecord] = []
         for dp in points:
             hl = dp.get("hydrationLog") or {}
@@ -419,32 +470,72 @@ class GoogleHealthClient:
             ml = vol_obj.get("milliliters")
             if not ts_raw or ml is None:
                 continue
+            ts = _parse_iso_utc(ts_raw)
+            if ts < since_utc:
+                continue
             records.append(
                 HydrationRecord(
                     record_id=_extract_id(dp.get("name", "")),
-                    timestamp=_parse_iso_utc(ts_raw),
+                    timestamp=ts,
                     volume_ml=float(ml),
                 )
             )
         return records
 
+    def daily_rollup(
+        self, data_type: str, start_date: str, end_date: str
+    ) -> list[dict[str, Any]]:
+        """Fetch daily rollups for one data type (steps, total-calories, distance, floors).
+
+        dailyRollUp takes a CivilTimeInterval range (start/end, each with date
+        + time), not startDate/endDate. `end` is exclusive, so add 1 day to
+        include end_date. total-calories is capped at 14 days per request
+        (steps, distance and floors allow 90), so chunk longer ranges.
+        """
+        start_d = date.fromisoformat(start_date)
+        end_d = date.fromisoformat(end_date) + timedelta(days=1)  # exclusive end
+        max_days = 14 if data_type == "total-calories" else 90
+        url = f"{GOOGLE_HEALTH_API_BASE}/users/me/dataTypes/{data_type}/dataPoints:dailyRollUp"
+
+        results: list[dict[str, Any]] = []
+        cur = start_d
+        while cur < end_d:
+            chunk_end = min(cur + timedelta(days=max_days), end_d)
+            body = {
+                "range": {
+                    "start": _civil_time_dict(cur),
+                    "end": _civil_time_dict(chunk_end),
+                },
+                "windowSizeDays": 1,
+            }
+            resp = self.session.post(
+                url, headers=self._headers(), json=body, timeout=self.timeout
+            )
+            if not resp.ok:
+                logger.error(
+                    "Google Health dailyRollUp failed for %s (HTTP %s): %s",
+                    data_type,
+                    resp.status_code,
+                    resp.text,
+                )
+            resp.raise_for_status()
+            results.extend(resp.json().get("rollupDataPoints", []))
+            cur = chunk_end
+        return results
+
     def daily_steps_rollup(self, start_date: str, end_date: str) -> list[dict[str, Any]]:
         """Fetch daily step totals via dailyRollUp for Garmin Fitbit-CSV export."""
-        url = f"{GOOGLE_HEALTH_API_BASE}/users/me/dataTypes/steps/dataPoints:dailyRollUp"
-        body = {
-            "range": {
-                "startDate": _date_dict(start_date),
-                "endDate": _date_dict(end_date),
-            },
-            "windowSizeDays": 1,
-        }
-        resp = self.session.post(
-            url, headers=self._headers(), json=body, timeout=self.timeout
-        )
-        resp.raise_for_status()
-        return resp.json().get("rollupDataPoints", [])
+        return self.daily_rollup("steps", start_date, end_date)
 
 
 def _date_dict(yyyy_mm_dd: str) -> dict[str, int]:
     y, m, d = (int(part) for part in yyyy_mm_dd.split("-"))
     return {"year": y, "month": m, "day": d}
+
+
+def _civil_time_dict(d: date) -> dict[str, Any]:
+    """CivilTimeInterval endpoint: midnight local date + zero time."""
+    return {
+        "date": {"year": d.year, "month": d.month, "day": d.day},
+        "time": {"hours": 0, "minutes": 0, "seconds": 0, "nanos": 0},
+    }
