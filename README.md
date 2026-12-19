@@ -18,7 +18,7 @@ Go to **Settings -> Secrets and variables -> Actions -> New repository secret** 
 - `GOOGLE_CLIENT_SECRET` — from Google Cloud Console
 - `GARMIN_EMAIL` — your Garmin Connect login email
 - `GARMIN_PASSWORD` — your Garmin Connect password
-- `GH_ADMIN_PAT` — a Fine-Grained PAT for this repository with **Actions: Read & Write** permission, used by the bootstrap workflows to save tokens as repository secrets
+- `GH_ADMIN_PAT` — a Fine-Grained PAT for `Zurplox/google-health-to-garmin` with **Secrets: Read & Write** (lets `auth-google.yml` and `auth-garmin.yml` save `GOOGLE_TOKEN_B64` and `GARMIN_TOKENS_B64` securely without printing them)
 
 ### 3. Bootstrap Both Tokens from GitHub Pages (No Local Python Needed)
 1. Open **`https://zurplox.github.io/google-health-to-garmin/`**.

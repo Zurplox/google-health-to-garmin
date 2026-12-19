@@ -32,7 +32,7 @@ jobs:
         env:
           GOOGLE_CLIENT_ID: ${{ secrets.GOOGLE_CLIENT_ID }}
           GOOGLE_CLIENT_SECRET: ${{ secrets.GOOGLE_CLIENT_SECRET }}
-          GH_TOKEN: ${{ secrets.GH_ADMIN_PAT }}
+          GH_ADMIN_PAT: ${{ secrets.GH_ADMIN_PAT }}
           AUTH_CODE: ${{ github.event.inputs.auth_code }}
           REDIRECT_URI: ${{ github.event.inputs.redirect_uri }}
         run: |

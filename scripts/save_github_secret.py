@@ -43,11 +43,11 @@ def main() -> None:
     secret_name = sys.argv[1]
     file_path = sys.argv[2]
     repo = os.environ["GITHUB_REPOSITORY"]
-    gh_token = os.environ.get("GH_TOKEN", "").strip()
+    gh_token = os.environ.get("GH_ADMIN_PAT", "").strip()
     if not gh_token:
         raise SystemExit(
-            "GH_TOKEN is not set. Provide a GitHub token with permission to write repository "
-            "Actions secrets."
+            "GH_ADMIN_PAT secret is not set. Add a Fine-Grained PAT with Secrets: Read & Write "
+            "as repository secret `GH_ADMIN_PAT` so this workflow can store tokens securely."
         )
 
     with open(file_path, "rb") as fh:
