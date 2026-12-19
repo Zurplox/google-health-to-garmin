@@ -35,4 +35,5 @@ Click **Run Sync Now** on `https://zurplox.github.io/google-health-to-garmin/` (
 | `exercise` (workouts + GPS) | Activity (`upload_activity`) | Automatic API | Exports native TCX via `:exportExerciseTcx?alt=media`; falls back to a synthesized TCX if GPS is absent. |
 | `weight` + `body-fat` | Body Composition / Weigh-In | Automatic API | Pairs `body-fat` readings within 15 minutes of a `weight` entry into `add_body_composition`, otherwise calls `add_weigh_in`. |
 | `hydration-log` | Daily Hydration (`add_hydration_data`) | Automatic API | Logs fluid intake in milliliters on the matching date. |
+| `blood-pressure` | Blood Pressure | Automatic API | Syncs systolic, diastolic, and pulse readings only when Garmin has no matching measurement. |
 | `steps` (daily totals) | Garmin Connect Web Import | Optional CSV (`--export-csv`) | Garmin Connect does not accept third-party API writes for raw daily steps, sleep stages, HRV, or Body Battery. |

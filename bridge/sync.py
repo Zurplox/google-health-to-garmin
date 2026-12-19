@@ -22,7 +22,7 @@ logging.basicConfig(
 )
 logger = logging.getLogger("bridge.sync")
 
-ALL_TYPES = "exercises,heart_rate,sleep,steps,body,hydration"
+ALL_TYPES = "exercises,heart_rate,sleep,steps,body,hydration,blood_pressure"
 
 
 @dataclass
@@ -33,6 +33,8 @@ class SyncSummary:
     weights_skipped: int = 0
     hydration_synced: int = 0
     hydration_skipped: int = 0
+    blood_pressure_synced: int = 0
+    blood_pressure_skipped: int = 0
     sleep_synced: int = 0
     sleep_skipped: int = 0
     steps_days_exported: int = 0
@@ -67,12 +69,14 @@ def write_public_status(
             "steps_days": summary.steps_days_exported,
             "body": summary.weights_synced,
             "hydration": summary.hydration_synced,
+            "blood_pressure": summary.blood_pressure_synced,
         },
         "skipped": {
             "exercises": summary.exercises_skipped,
             "sleep": summary.sleep_skipped,
             "body": summary.weights_skipped,
             "hydration": summary.hydration_skipped,
+            "blood_pressure": summary.blood_pressure_skipped,
         },
         "errors": summary.errors,
     }
@@ -87,6 +91,7 @@ def write_public_status(
             "sleep": len(synced_buckets.get("sleep", {})),
             "body": len(synced_buckets.get("weight", {})),
             "hydration": len(synced_buckets.get("hydration", {})),
+            "blood_pressure": len(synced_buckets.get("blood_pressure", {})),
             "steps_days": summary.steps_days_exported,
         },
         "recent_runs": history,
@@ -233,6 +238,20 @@ def run_sync(
         except Exception as exc:
             logger.warning("Garmin pre-check failed, guards will query per record: %s", exc)
 
+    if "blood_pressure" in enabled_types:
+        preload_blood_pressure = getattr(garmin_client, "preload_blood_pressure", None)
+        if callable(preload_blood_pressure):
+            try:
+                preload_blood_pressure(
+                    since_utc.strftime("%Y-%m-%d"),
+                    datetime.now(timezone.utc).strftime("%Y-%m-%d"),
+                )
+            except Exception as exc:
+                logger.warning(
+                    "Garmin blood-pressure pre-check failed; per-record checks will retry: %s",
+                    exc,
+                )
+
     if "exercises" in enabled_types:
         exercises = gh_client.list_exercises(since_utc)
         logger.info("Found %d Google Health exercises since %s.", len(exercises), since_utc.date())
@@ -314,6 +333,29 @@ def run_sync(
                     summary.hydration_synced += 1
             except Exception as exc:
                 logger.error("Failed to sync hydration %s: %s", rec.record_id, exc)
+                summary.errors += 1
+
+    if "blood_pressure" in enabled_types:
+        readings = gh_client.list_blood_pressure(since_utc)
+        logger.info(
+            "Found %d Google Health blood-pressure readings since %s.",
+            len(readings),
+            since_utc.date(),
+        )
+        for rec in readings:
+            if state.is_synced("blood_pressure", rec.record_id):
+                summary.blood_pressure_skipped += 1
+                continue
+            try:
+                status = garmin_client.upload_blood_pressure(rec)
+                if not dry_run:
+                    state.mark_synced("blood_pressure", rec.record_id, {"status": status})
+                if status == "skipped_existing_garmin_blood_pressure":
+                    summary.blood_pressure_skipped += 1
+                else:
+                    summary.blood_pressure_synced += 1
+            except Exception as exc:
+                logger.error("Failed to sync blood-pressure reading %s: %s", rec.record_id, exc)
                 summary.errors += 1
 
     if "steps" in enabled_types and export_dir is not None:
@@ -413,7 +455,7 @@ def main(argv: list[str] | None = None) -> int:
     )
 
     logger.info(
-        "Sync complete | exercises=%d (skipped %d) | sleep=%d (skipped %d) | weights=%d (skipped %d) | hydration=%d (skipped %d) | steps_csv_days=%d | errors=%d",
+        "Sync complete | exercises=%d (skipped %d) | sleep=%d (skipped %d) | weights=%d (skipped %d) | hydration=%d (skipped %d) | blood_pressure=%d (skipped %d) | steps_csv_days=%d | errors=%d",
         summary.exercises_synced,
         summary.exercises_skipped,
         summary.sleep_synced,
@@ -422,6 +464,8 @@ def main(argv: list[str] | None = None) -> int:
         summary.weights_skipped,
         summary.hydration_synced,
         summary.hydration_skipped,
+        summary.blood_pressure_synced,
+        summary.blood_pressure_skipped,
         summary.steps_days_exported,
         summary.errors,
     )

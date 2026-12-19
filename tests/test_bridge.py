@@ -8,13 +8,20 @@ import tempfile
 import unittest
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from types import SimpleNamespace
+from xml.etree import ElementTree as ET
 from unittest.mock import MagicMock, patch
 
-from bridge.garmin_client import GarminBridgeClient
+import requests
+
+from bridge.garmin_client import GARMIN_ACTIVITY_TYPES, GarminBridgeClient
 from bridge.google_health import (
+    BloodPressureRecord,
     ExerciseRecord,
     GoogleHealthClient,
     HydrationRecord,
+    HeartRateSample,
+    LocationSample,
     SleepRecord,
     WeightRecord,
     build_fallback_tcx,
@@ -213,6 +220,95 @@ class TestBridge(unittest.TestCase):
         self.assertEqual(rows[2], ["2026-12-08", "2150", "8432", "6.5", "12"])
         self.assertEqual(rows[3], ["2026-12-09", "2400", "10200", "8.2", "8"])
 
+    def test_blood_pressure_skipped_when_garmin_has_nearby_or_same_measurement(self) -> None:
+        bridge = GarminBridgeClient(token_dir=self.root / "garmin_tokens")
+        mock_client = MagicMock()
+        mock_client.get_blood_pressure.return_value = {
+            "measurements": [
+                {
+                    "systolic": 130,
+                    "diastolic": 85,
+                    "pulse": 70,
+                    "measurementTimestampGMT": "2026-12-08T07:05:00Z",
+                },
+                {
+                    "systolic": 120,
+                    "diastolic": 80,
+                    "pulse": 65,
+                    "measurementTimestampGMT": "2026-12-08T09:00:00Z",
+                },
+            ]
+        }
+        bridge._client = mock_client
+        bridge.preload_blood_pressure("2026-12-01", "2026-12-10")
+        nearby = BloodPressureRecord(
+            "bp-nearby",
+            datetime(2026, 12, 8, 7, 10, tzinfo=timezone.utc),
+            125,
+            82,
+            68,
+        )
+        same_values = BloodPressureRecord(
+            "bp-same",
+            datetime(2026, 12, 8, 9, 30, tzinfo=timezone.utc),
+            120,
+            80,
+            65,
+        )
+
+        self.assertEqual(
+            bridge.upload_blood_pressure(nearby),
+            "skipped_existing_garmin_blood_pressure",
+        )
+        self.assertEqual(
+            bridge.upload_blood_pressure(same_values),
+            "skipped_existing_garmin_blood_pressure",
+        )
+        mock_client.get_blood_pressure.assert_called_once_with("2026-12-01", "2026-12-10")
+        mock_client.set_blood_pressure.assert_not_called()
+
+    def test_blood_pressure_upload_uses_installed_signature_and_cached_guard(self) -> None:
+        bridge = GarminBridgeClient(token_dir=self.root / "garmin_tokens")
+        mock_client = MagicMock()
+        mock_client.get_blood_pressure.return_value = {"measurements": []}
+        bridge._client = mock_client
+        record = BloodPressureRecord(
+            "bp-new",
+            datetime(2026, 12, 8, 7, tzinfo=timezone.utc),
+            124,
+            82,
+            68,
+        )
+
+        self.assertEqual(bridge.upload_blood_pressure(record), "uploaded")
+        self.assertEqual(
+            bridge.upload_blood_pressure(record),
+            "skipped_existing_garmin_blood_pressure",
+        )
+        mock_client.get_blood_pressure.assert_called_once_with("2026-12-08", "2026-12-08")
+        mock_client.set_blood_pressure.assert_called_once_with(
+            systolic=124,
+            diastolic=82,
+            pulse=68,
+            timestamp=record.timestamp.isoformat(),
+        )
+
+    def test_blood_pressure_dry_run_checks_garmin_without_writing(self) -> None:
+        bridge = GarminBridgeClient(token_dir=self.root / "garmin_tokens", dry_run=True)
+        mock_client = MagicMock()
+        mock_client.get_blood_pressure.return_value = {"measurements": []}
+        bridge._client = mock_client
+        record = BloodPressureRecord(
+            "bp-dry",
+            datetime(2026, 12, 8, 7, tzinfo=timezone.utc),
+            124,
+            82,
+        )
+
+        self.assertEqual(bridge.upload_blood_pressure(record), "dry-run")
+        mock_client.get_blood_pressure.assert_called_once_with("2026-12-08", "2026-12-08")
+        mock_client.set_blood_pressure.assert_not_called()
+
     @patch("bridge.google_health.Credentials.from_authorized_user_file")
     def test_exercise_and_sleep_filters_use_api_v4_fields(self, mock_creds_loader: MagicMock) -> None:
         creds = MagicMock(valid=True, expired=False, token="tok")
@@ -321,6 +417,99 @@ class TestBridge(unittest.TestCase):
         self.assertNotIn("filter", session.get.call_args.kwargs["params"])
         self.assertEqual([r.record_id for r in logs], ["h-new"])
         self.assertEqual(logs[0].volume_ml, 500.0)
+
+    @patch("bridge.google_health.Credentials.from_authorized_user_file")
+    def test_list_blood_pressure_parses_metrics_and_timestamp(
+        self, mock_creds_loader: MagicMock
+    ) -> None:
+        mock_creds_loader.return_value = MagicMock(valid=True, expired=False, token="tok")
+        session = MagicMock()
+        session.get.return_value = FakeResponse(
+            {
+                "dataPoints": [
+                    {
+                        "name": "users/me/dataTypes/blood-pressure/dataPoints/bp-1",
+                        "bloodPressure": {
+                            "sampleTime": {"physicalTime": "2026-12-08T07:00:00Z"},
+                            "systolicMillimetersOfMercury": "124",
+                            "diastolicMillimetersOfMercury": "82",
+                            "pulseBeatsPerMinute": "68",
+                        },
+                    }
+                ]
+            }
+        )
+        client = GoogleHealthClient(self.token_path, session=session)
+
+        readings = client.list_blood_pressure(datetime(2026, 12, 1, tzinfo=timezone.utc))
+
+        self.assertEqual(
+            readings,
+            [
+                BloodPressureRecord(
+                    "bp-1",
+                    datetime(2026, 12, 8, 7, tzinfo=timezone.utc),
+                    124,
+                    82,
+                    68,
+                )
+            ],
+        )
+        self.assertEqual(
+            session.get.call_args.kwargs["params"]["filter"],
+            'blood_pressure.sample_time.physical_time >= "2026-12-01T00:00:00Z"',
+        )
+
+    @patch("bridge.google_health.Credentials.from_authorized_user_file")
+    def test_list_blood_pressure_skips_when_google_access_is_unavailable(
+        self, mock_creds_loader: MagicMock
+    ) -> None:
+        mock_creds_loader.return_value = MagicMock(valid=True, expired=False, token="tok")
+        client = GoogleHealthClient(self.token_path, session=MagicMock())
+        for status_code in (403, 404):
+            with self.subTest(status_code=status_code):
+                error = requests.HTTPError(f"HTTP {status_code}")
+                error.response = SimpleNamespace(status_code=status_code)
+                client.list_data_points = MagicMock(side_effect=error)
+                with self.assertLogs("bridge.google_health", level="WARNING"):
+                    self.assertEqual(
+                        client.list_blood_pressure(
+                            datetime(2026, 12, 1, tzinfo=timezone.utc)
+                        ),
+                        [],
+                    )
+
+    @patch("bridge.google_health.Credentials.from_authorized_user_file")
+    def test_list_location_samples_parses_coordinates_and_altitude(
+        self, mock_creds_loader: MagicMock
+    ) -> None:
+        mock_creds_loader.return_value = MagicMock(valid=True, expired=False, token="tok")
+        session = MagicMock()
+        session.get.return_value = FakeResponse(
+            {
+                "dataPoints": [
+                    {
+                        "name": "users/me/dataTypes/location/dataPoints/loc-1",
+                        "location": {
+                            "sampleTime": {"physicalTime": "2026-12-08T07:00:00Z"},
+                            "latitudeDegrees": "37.5",
+                            "longitudeDegrees": "-122.2",
+                            "altitudeMeters": "16.4",
+                        },
+                    }
+                ]
+            }
+        )
+        client = GoogleHealthClient(self.token_path, session=session)
+
+        samples = client.list_location_samples(
+            datetime(2026, 12, 8, 7, tzinfo=timezone.utc),
+            datetime(2026, 12, 8, 8, tzinfo=timezone.utc),
+        )
+
+        self.assertEqual(len(samples), 1)
+        self.assertEqual((samples[0].latitude, samples[0].longitude), (37.5, -122.2))
+        self.assertEqual(samples[0].altitude_meters, 16.4)
 
     @patch("bridge.google_health.Credentials.from_authorized_user_file")
     def test_daily_rollup_uses_civil_interval_and_chunks_calories(self, mock_creds_loader: MagicMock) -> None:
@@ -700,6 +889,162 @@ class TestBridge(unittest.TestCase):
         self.assertIn(b"<Calories>340</Calories>", tcx)
         self.assertIn(b"<Value>152</Value>", tcx)
 
+    def test_google_exercise_types_map_to_garmin_activity_keys(self) -> None:
+        expected = {
+            "RUNNING": ("running",),
+            "TREADMILL": ("treadmill_running",),
+            "TREADMILL_RUNNING": ("treadmill_running",),
+            "TRAIL_RUNNING": ("trail_running",),
+            "TRACK_RUNNING": ("track_running",),
+            "WALKING": ("walking",),
+            "TREADMILL_WALKING": ("treadmill_walking",),
+            "HIKING": ("hiking",),
+            "BIKING": ("cycling",),
+            "CYCLING": ("cycling",),
+            "ROAD_BIKING": ("cycling",),
+            "MOUNTAIN_BIKING": ("mountain_biking",),
+            "INDOOR_CYCLING": ("indoor_cycling",),
+            "SPINNING": ("indoor_cycling",),
+            "STATIONARY_BIKING": ("indoor_cycling",),
+            "STRENGTH_TRAINING": ("strength_training",),
+            "WEIGHTLIFTING": ("strength_training",),
+            "WEIGHTS": ("strength_training",),
+            "HIIT": ("hiit",),
+            "HIGH_INTENSITY_INTERVAL_TRAINING": ("hiit",),
+            "ELLIPTICAL": ("elliptical",),
+            "ROWING": ("indoor_rowing",),
+            "INDOOR_ROWING": ("indoor_rowing",),
+            "STAIR_CLIMBING": ("stair_climbing",),
+            "CROSSFIT": ("fitness_equipment",),
+            "CIRCUIT_TRAINING": ("fitness_equipment",),
+            "AEROBICS": ("indoor_cardio",),
+            "CARDIO": ("indoor_cardio",),
+            "YOGA": ("yoga",),
+            "PILATES": ("pilates",),
+            "STRETCHING": ("breathwork", "yoga"),
+            "SWIMMING": ("lap_swimming",),
+            "POOL_SWIMMING": ("lap_swimming",),
+            "OPEN_WATER_SWIMMING": ("open_water_swimming",),
+            "BADMINTON": ("badminton", "racket_sports"),
+            "TENNIS": ("tennis",),
+            "PICKLEBALL": ("pickleball",),
+            "BASKETBALL": ("basketball",),
+            "SOCCER": ("soccer",),
+            "FOOTBALL": ("soccer",),
+            "GOLF": ("golf",),
+        }
+        self.assertEqual(GARMIN_ACTIVITY_TYPES, expected)
+
+    def test_uploaded_exercise_gets_verified_type_name_and_description(self) -> None:
+        bridge = GarminBridgeClient(token_dir=self.root / "garmin_tokens")
+        mock_client = MagicMock()
+        mock_client.get_activities_by_date.return_value = []
+        mock_client.upload_activity.return_value = {"activityId": 123}
+        mock_client.get_activity_types.return_value = {
+            "activityTypes": [
+                {"typeId": 1, "typeKey": "walking", "parentTypeId": 17},
+                {"typeId": 4, "typeKey": "other", "parentTypeId": 17},
+            ]
+        }
+        bridge._client = mock_client
+        rec = ExerciseRecord(
+            record_id="walk-1",
+            resource_name="exercises/walk-1",
+            exercise_type="WALKING",
+            start_time=datetime(2026, 12, 8, 8, tzinfo=timezone.utc),
+            end_time=datetime(2026, 12, 8, 8, 30, tzinfo=timezone.utc),
+            duration_seconds=1800,
+            calories_kcal=120,
+            distance_meters=2500,
+            average_hr=100,
+            raw={},
+        )
+
+        self.assertEqual(bridge.upload_exercise_tcx(rec, b"<tcx/>"), "uploaded")
+        mock_client.set_activity_type.assert_called_once_with(
+            activity_id="123",
+            type_id=1,
+            type_key="walking",
+            parent_type_id=17,
+        )
+        mock_client.set_activity_name.assert_called_once_with("123", "Morning Walk")
+        mock_client.set_activity_description.assert_called_once()
+
+    def test_uploaded_exercise_resolves_missing_activity_id_by_start_time(self) -> None:
+        bridge = GarminBridgeClient(token_dir=self.root / "garmin_tokens")
+        mock_client = MagicMock()
+        start = datetime(2026, 12, 8, 8, tzinfo=timezone.utc)
+        mock_client.get_activities_by_date.side_effect = [
+            [],
+            [{"activityId": 456, "startTimeGMT": "2026-12-08 08:00:00"}],
+        ]
+        mock_client.upload_activity.return_value = {"message": "success"}
+        mock_client.get_activity_types.return_value = {
+            "activityTypes": [
+                {"typeId": 1, "typeKey": "walking", "parentTypeId": 17}
+            ]
+        }
+        bridge._client = mock_client
+        rec = ExerciseRecord(
+            record_id="walk-2",
+            resource_name="exercises/walk-2",
+            exercise_type="WALKING",
+            start_time=start,
+            end_time=start + timedelta(minutes=30),
+            duration_seconds=1800,
+            calories_kcal=None,
+            distance_meters=None,
+            average_hr=None,
+            raw={},
+        )
+
+        self.assertEqual(bridge.upload_exercise_tcx(rec, b"<tcx/>"), "uploaded")
+        mock_client.set_activity_name.assert_called_once_with("456", "Morning Walk")
+
+    def test_fallback_tcx_includes_route_elevation_and_heart_rate(self) -> None:
+        rec = ExerciseRecord(
+            record_id="run-gps",
+            resource_name="exercises/run-gps",
+            exercise_type="RUNNING",
+            start_time=datetime(2026, 12, 8, 8, tzinfo=timezone.utc),
+            end_time=datetime(2026, 12, 8, 8, 10, tzinfo=timezone.utc),
+            duration_seconds=600,
+            calories_kcal=100,
+            distance_meters=1000,
+            average_hr=140,
+            raw={},
+        )
+        tcx = build_fallback_tcx(
+            rec,
+            hr_samples=[
+                HeartRateSample(rec.start_time, 120),
+                HeartRateSample(rec.start_time + timedelta(minutes=5), 160),
+            ],
+            location_samples=[
+                LocationSample(rec.start_time, 37.0, -122.0, 10.5),
+                LocationSample(rec.start_time + timedelta(minutes=10), 37.001, -122.001, 25.0),
+            ],
+        )
+        root = ET.fromstring(tcx)
+        ns = {"tcx": "http://www.garmin.com/xmlschemas/TrainingCenterDatabase/v2"}
+        trackpoints = root.findall(".//tcx:Trackpoint", ns)
+        self.assertEqual(len(trackpoints), 3)
+        self.assertEqual(
+            trackpoints[0].findtext("tcx:Position/tcx:LatitudeDegrees", namespaces=ns),
+            "37.0",
+        )
+        self.assertEqual(
+            trackpoints[0].findtext("tcx:Position/tcx:LongitudeDegrees", namespaces=ns),
+            "-122.0",
+        )
+        self.assertEqual(trackpoints[0].findtext("tcx:AltitudeMeters", namespaces=ns), "10.5")
+        self.assertEqual(trackpoints[1].findtext("tcx:HeartRateBpm/tcx:Value", namespaces=ns), "160")
+        self.assertEqual(trackpoints[2].findtext("tcx:AltitudeMeters", namespaces=ns), "25.0")
+        lap = root.find(".//tcx:Lap", ns)
+        self.assertEqual(lap.findtext("tcx:DistanceMeters", namespaces=ns), "1000.00")
+        self.assertEqual(lap.findtext("tcx:AverageHeartRateBpm/tcx:Value", namespaces=ns), "140")
+        self.assertEqual(lap.findtext("tcx:MaximumHeartRateBpm/tcx:Value", namespaces=ns), "160")
+
     def test_idempotent_sync_and_privacy_safe_pages_status(self) -> None:
         gh = MagicMock()
         gh.list_exercises.return_value = [
@@ -732,11 +1077,21 @@ class TestBridge(unittest.TestCase):
                 volume_ml=500.0,
             )
         ]
+        gh.list_blood_pressure.return_value = [
+            BloodPressureRecord(
+                record_id="bp-1",
+                timestamp=datetime(2026, 12, 8, 9, 30, tzinfo=timezone.utc),
+                systolic=124,
+                diastolic=82,
+                pulse=68,
+            )
+        ]
 
         garmin = MagicMock()
         garmin.upload_exercise_tcx.return_value = "uploaded"
         garmin.upload_weight.return_value = "uploaded"
         garmin.upload_hydration.return_value = "uploaded"
+        garmin.upload_blood_pressure.return_value = "uploaded"
 
         state_file = self.root / "state.json"
         status_file = self.root / "docs" / "status.json"
@@ -748,21 +1103,40 @@ class TestBridge(unittest.TestCase):
             garmin,
             state,
             since,
-            {"exercises", "body", "hydration"},
+            {"exercises", "body", "hydration", "blood_pressure"},
             dry_run=False,
             status_path=status_file,
             lookback_days=7,
         )
         self.assertEqual((first.exercises_synced, first.weights_synced, first.hydration_synced), (1, 1, 1))
+        self.assertEqual(first.blood_pressure_synced, 1)
         self.assertEqual(first.errors, 0)
 
-        # Verify docs/status.json has aggregate counts only and leaks no raw weight/body fat values.
+        # Verify public status contains aggregate counts only for health measurements.
         raw_status = status_file.read_text(encoding="utf-8")
         self.assertNotIn("71.2", raw_status)
         self.assertNotIn("15.8", raw_status)
+        self.assertNotIn('"systolic"', raw_status)
+        self.assertNotIn('"diastolic"', raw_status)
         parsed = json.loads(raw_status)
-        self.assertEqual(parsed["totals"], {"exercises": 1, "sleep": 0, "body": 1, "hydration": 1, "steps_days": 0})
+        self.assertEqual(
+            parsed["totals"],
+            {
+                "exercises": 1,
+                "sleep": 0,
+                "body": 1,
+                "hydration": 1,
+                "blood_pressure": 1,
+                "steps_days": 0,
+            },
+        )
         self.assertEqual(len(parsed["recent_runs"]), 1)
+        stored_bp = json.loads(state_file.read_text(encoding="utf-8"))["synced"][
+            "blood_pressure"
+        ]["bp-1"]
+        self.assertEqual(stored_bp["status"], "uploaded")
+        self.assertNotIn("systolic", stored_bp)
+        self.assertNotIn("diastolic", stored_bp)
 
         # Reload state from disk and re-run: everything should be skipped.
         reloaded = SyncState(state_file)
@@ -771,13 +1145,14 @@ class TestBridge(unittest.TestCase):
             garmin,
             reloaded,
             since,
-            {"exercises", "body", "hydration"},
+            {"exercises", "body", "hydration", "blood_pressure"},
             dry_run=False,
             status_path=status_file,
             lookback_days=7,
         )
         self.assertEqual((second.exercises_synced, second.weights_synced, second.hydration_synced), (0, 0, 0))
         self.assertEqual((second.exercises_skipped, second.weights_skipped, second.hydration_skipped), (1, 1, 1))
+        self.assertEqual((second.blood_pressure_synced, second.blood_pressure_skipped), (0, 1))
 
 
 if __name__ == "__main__":
