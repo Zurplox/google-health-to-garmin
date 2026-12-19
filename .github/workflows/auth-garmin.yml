@@ -12,9 +12,6 @@ on:
 jobs:
   login-garmin:
     runs-on: ubuntu-latest
-    permissions:
-      actions: write
-      contents: read
     steps:
       - name: Checkout repository
         uses: actions/checkout@v7
@@ -32,7 +29,7 @@ jobs:
         env:
           GARMIN_EMAIL: ${{ secrets.GARMIN_EMAIL }}
           GARMIN_PASSWORD: ${{ secrets.GARMIN_PASSWORD }}
-          GH_TOKEN: ${{ github.token }}
+          GH_TOKEN: ${{ secrets.GH_ADMIN_PAT }}
           GARMIN_MFA_CODE: ${{ github.event.inputs.mfa_code }}
         run: |
           python3 - << 'EOF'
